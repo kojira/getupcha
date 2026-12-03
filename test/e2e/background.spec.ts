@@ -1,5 +1,5 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
-import { gradientPng } from './png';
+import { cartoonPng, gradientPng } from './png';
 import { startTestRelay, type TestRelay } from './relay';
 import { approveHand } from './ui';
 
@@ -49,13 +49,13 @@ async function expectBackground(page: Page, hash: string | null) {
 }
 
 async function pickBackground(host: Page, png: Buffer): Promise<string> {
-  await host.click('#info-button');
+  await host.click('#bg-button');
   const before = (await host.locator('#bg-preview').getAttribute('data-hash')) ?? '';
   await host.setInputFiles('#bg-file', { name: 'bg.png', mimeType: 'image/png', buffer: png });
   await expect(host.locator('#bg-preview')).toBeVisible();
   await expect(host.locator('#bg-preview')).not.toHaveAttribute('data-hash', before);
   const hash = await host.locator('#bg-preview').getAttribute('data-hash');
-  await host.click('#info-sheet-close');
+  await host.click('#bg-sheet-close');
   expect(hash).toMatch(/^[0-9a-f]{64}$/);
   return hash!;
 }
@@ -95,9 +95,9 @@ test('the host sets a background; a listener and a speaker show the same one; re
   expect(await sam.evaluate(() => (window as any).__nostrCall.peerViews().find((p: any) => p.role === 'host').link)).toBe('mesh');
 
   // Removing it clears it for everyone.
-  await host.click('#info-button');
+  await host.click('#bg-button');
   await host.click('#bg-remove');
-  await host.click('#info-sheet-close');
+  await host.click('#bg-sheet-close');
   await expectBackground(host, null);
   await expectBackground(lia, null);
   await expectBackground(sam, null);
@@ -113,18 +113,82 @@ test('the host sets a background; a listener and a speaker show the same one; re
 
 test('a background picked on the create screen is there from the start', async ({ browser }) => {
   const host = await openPage(browser, 'Hana');
-  await host.click('#settings-button');
+  // A visible row on the create screen, not hidden in Settings.
+  await expect(host.locator('#bg-picker')).toBeVisible();
+  await expect(host.locator('#bg-choose')).toBeVisible();
+  await expect(host.locator('#bg-remove')).toBeHidden();
   await host.setInputFiles('#bg-file', { name: 'bg.png', mimeType: 'image/png', buffer: gradientPng(800, 600, 1) });
   await expect(host.locator('#bg-preview')).toBeVisible();
   await expect(host.locator('#bg-preview')).not.toHaveAttribute('data-hash', '');
   const hash = (await host.locator('#bg-preview').getAttribute('data-hash'))!;
-  await host.click('#settings-sheet-close');
+  await expect(host.locator('#bg-remove')).toBeVisible();
   await host.click('#go');
   await expectBackground(host, hash);
   const lia = await openPage(browser, 'Lia', host.url());
   await lia.click('#go');
   await expectBackground(lia, hash);
-  // Listeners have no picker.
+  // Listeners have no picker and no background button.
+  await expect(lia.locator('#bg-button')).toBeHidden();
   await lia.click('#info-button');
   await expect(lia.locator('#bg-picker')).toHaveCount(0);
+});
+
+/** What the bg layer looks like: computed fit and the scrim (its strength and opacity). */
+const layerLook = (page: Page) =>
+  page.evaluate(() => {
+    const layer = document.getElementById('room-bg')!;
+    const cs = getComputedStyle(layer);
+    return {
+      fit: layer.dataset.fit ?? null,
+      size: cs.backgroundSize,
+      repeat: cs.backgroundRepeat,
+      colour: cs.backgroundColor,
+      scrim: layer.dataset.scrim ?? null,
+      scrimOpacity: getComputedStyle(layer, '::after').opacity,
+    };
+  });
+
+test('fit and scrim: the host picks a square image, Whole + light scrim; a listener renders the same; Tile follows', async ({ browser }) => {
+  const host = await openPage(browser, 'Hana');
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+  const lia = await openPage(browser, 'Lia', host.url());
+  await lia.click('#go');
+  await expect.poll(() => host.evaluate(() => (window as any).__nostrCall.peerViews().filter((p: any) => p.state === 'connected').length), { timeout: 20_000 }).toBe(1);
+
+  await expect(host.locator('#bg-button')).toBeVisible();
+  await expect(host.locator('#bg-button')).toHaveAttribute('aria-label', /.+/);
+  await host.click('#bg-button');
+  await expect(host.locator('#bg-sheet')).toBeVisible();
+  await host.setInputFiles('#bg-file', { name: 'cat.png', mimeType: 'image/png', buffer: cartoonPng(900) });
+  await expect(host.locator('#bg-preview')).not.toHaveAttribute('data-hash', '');
+  const hash = (await host.locator('#bg-preview').getAttribute('data-hash'))!;
+  // Kept whole: square stays square.
+  const dims = await host.evaluate(() => (window as any).__nostrCall['bg'].announce);
+  expect(dims.w).toBe(dims.h);
+  expect(dims.fill).toMatch(/^#[0-9a-f]{6}$/);
+  await host.click('label[for="bg-fit-contain"]');
+  await host.click('label[for="bg-scrim-light"]');
+  // Live preview for the host, behind the sheet.
+  await expect.poll(async () => (await layerLook(host)).size).toBe('contain');
+  await host.click('#bg-sheet-close');
+
+  await expectBackground(lia, hash);
+  await expect.poll(async () => (await layerLook(lia)).fit, { timeout: 20_000 }).toBe('contain');
+  const h = await layerLook(host);
+  const l = await layerLook(lia);
+  expect(l).toEqual(h);
+  expect(l).toMatchObject({ size: 'contain', repeat: 'no-repeat', scrim: 'light' });
+  expect(l.colour).not.toBe('rgba(0, 0, 0, 0)'); // letterbox fill from the host
+  const medium = await lia.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--room-bg-scrim-medium').trim());
+  expect(Number(l.scrimOpacity)).toBeLessThan(Number(medium));
+
+  // Tile: the listener follows (same image, no new transfer).
+  await host.click('#bg-button');
+  await host.click('label[for="bg-fit-tile"]');
+  await host.click('#bg-sheet-close');
+  await expect.poll(async () => (await layerLook(lia)).fit, { timeout: 20_000 }).toBe('tile');
+  expect((await layerLook(lia)).repeat).toBe('repeat');
+  expect((await layerLook(lia)).size).toBe((await layerLook(host)).size);
+  expect(await lia.evaluate(() => (window as any).__nostrCall.backgroundHash())).toBe(hash);
 });

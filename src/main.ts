@@ -29,7 +29,20 @@ import {
 import { SpeakingMeter } from './speaking';
 import { icon, iconButton, setIcon, setLabel, type IconName } from './icons';
 import { initTheme, nextThemePref, type ThemePref } from './theme';
-import { encodeBackground, type BgImage } from './background';
+import {
+  BG_FITS,
+  BG_POSITIONS,
+  BG_SCRIMS,
+  DEFAULT_BG_VIEW,
+  bgStyle,
+  encodeBackground,
+  withBgView,
+  type BgFit,
+  type BgImage,
+  type BgPos,
+  type BgScrim,
+  type BgView,
+} from './background';
 import { logoButton } from './logo';
 
 // localStorage keys keep the first project name so saved names/settings survive the rename.
@@ -119,25 +132,79 @@ function settingsBody(): HTMLElement {
   return el('div', {}, el('label', { htmlFor: 'relay-list', textContent: t.relays }), area, el('div', { className: 'row' }, save, reset));
 }
 
+/** Object URL for an image's verified bytes. */
+function bgUrl(img: BgImage): string {
+  return URL.createObjectURL(new Blob([img.bytes as Uint8Array<ArrayBuffer>], { type: img.announce.mime }));
+}
+
+const FIT_LABELS: Record<BgFit, [IconName, string]> = {
+  cover: ['crop', t.fitCover],
+  contain: ['fit_screen', t.fitContain],
+  stretch: ['open_in_full', t.fitStretch],
+  tile: ['grid_view', t.fitTile],
+};
+const POS_LABELS: Record<BgPos, string> = { top: t.posTop, center: t.posCenter, bottom: t.posBottom };
+const SCRIM_LABELS: Record<BgScrim, string> = { light: t.scrimLight, medium: t.scrimMedium, strong: t.scrimStrong };
+
+/** An M3 segmented button (single select) built from radio inputs: `name` is the group, ids are `${name}-${value}`. */
+function segmented<T extends string>(name: string, legend: string, values: readonly T[], label: (v: T) => [IconName | null, string], onChange: (v: T) => void) {
+  const root = el('fieldset', { className: 'segmented', id: name }, el('legend', { textContent: legend }));
+  const inner = el('div', { className: 'segments' });
+  for (const v of values) {
+    const [ic, text] = label(v);
+    const input = el('input', { type: 'radio', name, value: v, id: `${name}-${v}` });
+    input.onchange = () => input.checked && onChange(v);
+    inner.append(el('label', { className: 'segment', htmlFor: input.id }, input, ...(ic ? [icon(ic)] : []), el('span', { textContent: text })));
+  }
+  root.append(inner);
+  return {
+    root,
+    set(v: T) {
+      for (const i of root.querySelectorAll<HTMLInputElement>('input')) i.checked = i.value === v;
+    },
+  };
+}
+
 /**
  * Host: pick, preview and remove the room background. The file is re-encoded
- * here (resized, metadata dropped) before anything is sent; `onPick` gets the
- * result (null = removed). Shown in the create screen's settings and the room's Info sheet.
+ * here (scaled, never cropped, metadata dropped) before anything is sent;
+ * `onPick` gets the result (null = removed). `full` adds the fit, focal point
+ * and scrim choices (the room's background sheet); without it, it is the
+ * compact row on the create screen.
  */
-function backgroundPicker(current: () => BgImage | null, onPick: (img: BgImage | null) => void, onError: (msg: string) => void): HTMLElement {
+function backgroundPicker(current: () => BgImage | null, onPick: (img: BgImage | null) => void, onError: (msg: string) => void, full: boolean): { root: HTMLElement; sync(): void } {
   const input = el('input', { type: 'file', accept: 'image/*', id: 'bg-file', hidden: true });
   const preview = el('div', { className: 'bg-preview', id: 'bg-preview' });
-  const choose = el('button', { className: 'btn tonal', id: 'bg-choose', type: 'button' }, icon('wallpaper'), t.chooseBackground);
+  preview.setAttribute('role', 'img');
+  const choose = el('button', { className: 'btn tonal', id: 'bg-choose', type: 'button' }, icon('image'), t.chooseBackground);
   const remove = el('button', { className: 'btn text', id: 'bg-remove', type: 'button' }, icon('hide_image'), t.removeBackground);
+  /** what the next picked image starts with: the current one's view, else the defaults */
+  let view: BgView = { ...DEFAULT_BG_VIEW };
+  const setView = (v: Partial<BgView>) => {
+    view = { ...view, ...v };
+    const img = current();
+    if (img) onPick(withBgView(img, view));
+    sync();
+  };
+  const fit = full ? segmented('bg-fit', t.bgFit, BG_FITS, (v) => FIT_LABELS[v], (v) => setView({ fit: v })) : null;
+  const pos = full ? segmented('bg-pos', t.bgPos, BG_POSITIONS, (v) => [null, POS_LABELS[v]], (v) => setView({ pos: v })) : null;
+  const scrim = full ? segmented('bg-scrim', t.bgScrim, BG_SCRIMS, (v) => [null, SCRIM_LABELS[v]], (v) => setView({ scrim: v })) : null;
   let url: string | null = null;
   const sync = () => {
     const img = current();
+    if (img) view = { fit: img.announce.fit, pos: img.announce.pos, scrim: img.announce.scrim };
     if (url) URL.revokeObjectURL(url);
-    url = img ? URL.createObjectURL(new Blob([img.bytes as Uint8Array<ArrayBuffer>], { type: img.announce.mime })) : null;
+    url = img ? bgUrl(img) : null;
     preview.style.backgroundImage = url ? `url("${url}")` : '';
-    preview.hidden = !img;
+    preview.classList.toggle('empty', !img);
+    preview.setAttribute('aria-label', img ? t.roomBackground : t.bgNone);
     remove.hidden = !img;
     preview.dataset.hash = img?.announce.hash ?? '';
+    fit?.set(view.fit);
+    pos?.set(view.pos);
+    scrim?.set(view.scrim);
+    if (pos) pos.root.hidden = view.fit !== 'cover';
+    for (const f of [fit, pos, scrim]) if (f) f.root.toggleAttribute('disabled', !img);
   };
   choose.onclick = () => input.click();
   remove.onclick = () => {
@@ -150,7 +217,7 @@ function backgroundPicker(current: () => BgImage | null, onPick: (img: BgImage |
     if (!file) return;
     choose.disabled = true;
     try {
-      onPick(await encodeBackground(file));
+      onPick(await encodeBackground(file, view));
     } catch (e) {
       onError((e as Error).message === 'too-big' ? t.backgroundTooBig : t.backgroundError);
     } finally {
@@ -159,30 +226,56 @@ function backgroundPicker(current: () => BgImage | null, onPick: (img: BgImage |
     }
   };
   sync();
-  return el(
-    'div',
-    { className: 'bg-picker', id: 'bg-picker' },
-    el('h3', { textContent: t.roomBackground }),
-    el('p', { className: 'body-small muted', textContent: t.roomBackgroundNote }),
-    preview,
-    el('div', { className: 'row' }, choose, remove),
-    input,
-  );
+  const root = full
+    ? el(
+        'div',
+        { className: 'bg-picker full', id: 'bg-picker' },
+        el('div', { className: 'bg-row' }, preview, el('div', { className: 'bg-actions' }, choose, remove)),
+        fit!.root,
+        pos!.root,
+        scrim!.root,
+        el('p', { className: 'body-small muted', textContent: t.roomBackgroundNote }),
+        input,
+      )
+    : el(
+        'section',
+        { className: 'bg-picker compact', id: 'bg-picker' },
+        el('h2', { className: 'field-label', textContent: t.roomBackground }),
+        el('div', { className: 'bg-row' }, preview, el('div', { className: 'bg-actions' }, choose, remove)),
+        el('p', { className: 'body-small muted', textContent: t.roomBackgroundNote }),
+        input,
+      );
+  return { root, sync };
 }
 
-/** Shows (or clears) the room background behind the room view, from verified bytes only, as a blob URL. */
+/**
+ * Shows (or clears) the room background behind the room view, from verified
+ * bytes only, as a blob URL, rendered the way the host's announce says (fit,
+ * focal point, letterbox fill, scrim strength).
+ */
 function setRoomBackground(layer: HTMLElement, img: BgImage | null) {
-  const old = layer.dataset.url;
-  if (old) URL.revokeObjectURL(old);
-  if (img) {
-    const url = URL.createObjectURL(new Blob([img.bytes as Uint8Array<ArrayBuffer>], { type: img.announce.mime }));
-    layer.dataset.url = url;
-    layer.dataset.hash = img.announce.hash;
-    layer.style.backgroundImage = `url("${url}")`;
+  const a = img?.announce;
+  if (layer.dataset.hash !== a?.hash) {
+    const old = layer.dataset.url;
+    if (old) URL.revokeObjectURL(old);
+    if (img) {
+      const url = bgUrl(img);
+      layer.dataset.url = url;
+      layer.dataset.hash = img.announce.hash;
+      layer.style.backgroundImage = `url("${url}")`;
+    } else {
+      delete layer.dataset.url;
+      delete layer.dataset.hash;
+      layer.style.backgroundImage = '';
+    }
+  }
+  Object.assign(layer.style, a ? bgStyle(a) : { backgroundSize: '', backgroundPosition: '', backgroundRepeat: '', backgroundColor: '' });
+  if (a) {
+    layer.dataset.fit = a.fit;
+    layer.dataset.scrim = a.scrim;
   } else {
-    delete layer.dataset.url;
-    delete layer.dataset.hash;
-    layer.style.backgroundImage = '';
+    delete layer.dataset.fit;
+    delete layer.dataset.scrim;
   }
   layer.hidden = !img;
   app.classList.toggle('has-bg', !!img);
@@ -542,14 +635,19 @@ function showStart(link: RoomLink | null, error?: string) {
     el('p', { className: 'body-small muted', textContent: t.privacy }),
     el('p', { className: 'body-small muted', id: 'identity-note', textContent: t.identityNote }),
   );
-  // Creating a room: the host may pick the background before starting.
+  // Creating a room: the host may pick the background before starting (a row on the screen itself).
   const bgPicker = link
-    ? []
-    : [backgroundPicker(() => startBackground, (img) => (startBackground = img), (msg) => {
-        errorBox.textContent = msg;
-        errorBox.hidden = false;
-      })];
-  const settings = makeSheet('settings-sheet', t.settings, ...bgPicker, settingsBody());
+    ? null
+    : backgroundPicker(
+        () => startBackground,
+        (img) => (startBackground = img),
+        (msg) => {
+          errorBox.textContent = msg;
+          errorBox.hidden = false;
+        },
+        false,
+      );
+  const settings = makeSheet('settings-sheet', t.settings, settingsBody());
   const infoBtn = iconButton('info', t.info, { id: 'info-button' });
   infoBtn.onclick = () => info.open();
   const settingsBtn = iconButton('settings', t.settings, { id: 'settings-button' });
@@ -564,6 +662,7 @@ function showStart(link: RoomLink | null, error?: string) {
       name,
       identity.root,
       picker ? picker.root : modeInfo(link!.mode, false),
+      ...(bgPicker ? [bgPicker.root] : []),
       errorBox,
       go,
     ),
@@ -839,18 +938,6 @@ function showCall(s: CallSetup) {
     t.info,
     el('p', { className: 'body-medium', textContent: t.shareHint, hidden: !isHost }),
     copyText,
-    ...(isHost
-      ? [
-          backgroundPicker(
-            () => hostBackground,
-            (img) => {
-              hostBackground = img;
-              call.setBackground(img);
-            },
-            (msg) => showToast(msg, true),
-          ),
-        ]
-      : []),
     modeBox,
     identityLine,
     audienceLine,
@@ -862,6 +949,25 @@ function showCall(s: CallSetup) {
   );
   const infoBtn = iconButton('info', t.info, { id: 'info-button' });
   infoBtn.onclick = () => infoSheet.open();
+  // Background (host only): an image button in the controls opens a sheet; changes show behind it at once and go out in the next hello.
+  const bgSheet = isHost
+    ? (() => {
+        const picker = backgroundPicker(
+          () => hostBackground,
+          (img) => {
+            hostBackground = img;
+            call.setBackground(img);
+          },
+          (msg) => showToast(msg, true),
+          true,
+        );
+        const sheet = makeSheet('bg-sheet', t.bgTitle, picker.root);
+        sheet.onToggle = (open) => open && picker.sync();
+        return sheet;
+      })()
+    : null;
+  const bgButton = iconButton('image', t.bgButton, { id: 'bg-button', hidden: !isHost });
+  bgButton.onclick = () => bgSheet?.open();
   modeButton.onclick = () => infoSheet.open();
   listenerCount.onclick = () => infoSheet.open();
 
@@ -944,10 +1050,11 @@ function showCall(s: CallSetup) {
     ),
     chatSection,
     feedAudio,
-    el('nav', { className: 'controls', id: 'controls' }, hand, stopSpeak, startSpeak, camera, mute, leave),
+    el('nav', { className: 'controls', id: 'controls' }, hand, stopSpeak, startSpeak, bgButton, camera, mute, leave),
     toast,
     infoSheet.root,
     handsSheet.root,
+    ...(bgSheet ? [bgSheet.root] : []),
   );
   fitVisualViewport();
 
