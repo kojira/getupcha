@@ -242,7 +242,10 @@ details summary:hover { background: rgba(207, 188, 255, 0.08); }
 .tile[data-state='stale'] .avatar { outline-color: var(--md-warning); }
 .tile-actions { display: flex; gap: var(--sp-1); justify-content: center; align-items: center; }
 .tile-actions:not(:has(> :not([hidden]))) { display: none; }
-.tile .remove { width: 40px; height: 40px; min-height: 40px; }
+/* Remove: secondary and a bit smaller, set apart from the name and Retry so it is not hit by accident (it asks first). */
+.tile .remove { width: 36px; height: 36px; min-height: 36px; margin-top: var(--sp-1); color: var(--md-outline); }
+.tile .remove .icon { width: 20px; height: 20px; }
+.tile-actions:has(> .retry:not([hidden])) .remove { margin-left: var(--sp-3); }
 .tile .tile-start { white-space: nowrap; }
 
 /* video tiles: video first; the label overlays only at the bottom edge over a scrim */
@@ -323,6 +326,17 @@ li.system { color: var(--md-on-surface-variant); font-style: italic; }
 .hands .hand-name { flex: 1; min-width: 8em; display: inline-flex; align-items: center; gap: var(--sp-2); }
 .hands .hand-name .icon { color: var(--md-warning); width: 20px; height: 20px; }
 .hand-actions { display: flex; gap: var(--sp-2); }
+
+/* M3 basic dialog (confirmations) */
+.dialog-scrim { z-index: 50; }
+.dialog {
+  position: fixed; z-index: 51; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(312px, calc(100vw - 2 * var(--sp-6)));
+  background: var(--md-surface-container-high); border-radius: var(--shape-xl); box-shadow: var(--elev-3); padding: var(--sp-5); outline: none;
+}
+.dialog-title { font-size: 1.5rem; line-height: 2rem; font-weight: 400; margin: 0 0 var(--sp-4); overflow-wrap: anywhere; }
+.dialog p { margin: 0 0 var(--sp-5); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+.btn.filled.danger { background: var(--md-error); color: var(--md-on-error); }
 
 /* motion */
 .spinner, button.busy::before, .tile[data-state='connecting'] .state::before, .tile[data-state='new'] .state::before {

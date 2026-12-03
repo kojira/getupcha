@@ -164,6 +164,45 @@ interface Sheet {
  * An M3 modal bottom sheet: scrim, drag handle (drag down to close), title,
  * close button. Hidden (not just off screen) while closed.
  */
+/**
+ * An M3 basic dialog asking to confirm a destructive action: title, body,
+ * Cancel (text) and the action (filled, error colour). Esc and a tap on the
+ * scrim cancel. Resolves true only for the action button.
+ */
+function confirmDialog(title: string, body: string, action: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const opener = document.activeElement as HTMLElement | null;
+    const cancel = el('button', { className: 'btn text', id: 'confirm-cancel', type: 'button', textContent: t.cancel });
+    const ok = el('button', { className: 'btn filled danger', id: 'confirm-ok', type: 'button', textContent: action });
+    const heading = el('h2', { className: 'dialog-title', id: 'confirm-title', textContent: title });
+    const panel = el(
+      'div',
+      { className: 'dialog', id: 'confirm-dialog', tabIndex: -1 },
+      heading,
+      el('p', { className: 'body-medium muted', textContent: body }),
+      el('div', { className: 'dialog-actions' }, cancel, ok),
+    );
+    panel.setAttribute('role', 'alertdialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-labelledby', heading.id);
+    const scrim = el('div', { className: 'scrim dialog-scrim', id: 'confirm-scrim' });
+    const root = el('div', { className: 'dialog-host' }, scrim, panel);
+    const done = (yes: boolean) => {
+      root.remove();
+      opener?.focus?.({ preventScroll: true });
+      resolve(yes);
+    };
+    cancel.onclick = () => done(false);
+    scrim.onclick = () => done(false);
+    ok.onclick = () => done(true);
+    panel.onkeydown = (e) => {
+      if (e.key === 'Escape') done(false);
+    };
+    document.body.append(root);
+    cancel.focus({ preventScroll: true });
+  });
+}
+
 /** Footer link to the source code (start and leave screens; also in the room's info sheet). */
 const SOURCE_URL = 'https://github.com/kojira/getupcha';
 function sourceLink(): HTMLElement {
@@ -953,7 +992,10 @@ function showCall(s: CallSetup) {
         tile = makeTile(p.profile.name, false);
         const pk = p.pubkey;
         tile.retry.onclick = () => call.retry(pk);
-        tile.remove.onclick = () => call.revoke(pk);
+        tile.remove.onclick = async () => {
+          const name = tile!.nameEl.textContent ?? '';
+          if (await confirmDialog(t.removeTitle(name), t.removeBody, t.remove)) call.revoke(pk);
+        };
         tile.root.dataset.pubkey = pk;
         remote.set(pk, tile);
         tiles.append(tile.root);

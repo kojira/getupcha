@@ -169,8 +169,26 @@ test('broadcast: host + 1 speaker + 3 listeners, raise hand, chat, forged approv
   }
   expect(await l1.locator('#chat-log b').count()).toBe(0);
 
-  // The host revokes Sam: back to listener, back on the feed.
-  await host.locator(`.tile[data-pubkey="${samPk}"] .remove`).click();
+  // Remove asks first: Cancel (and Esc, and the scrim) keep Sam on stage.
+  const samRemove = host.locator(`.tile[data-pubkey="${samPk}"] .remove`);
+  await samRemove.click();
+  await expect(host.locator('#confirm-dialog')).toBeVisible();
+  await expect(host.locator('#confirm-title')).toHaveText(/Remove Sam from the stage\?|Samさんをステージから降ろしますか？/);
+  await expect(host.locator('#confirm-dialog')).toContainText(/They go back to listening\.|リスナーに戻ります/);
+  await host.click('#confirm-cancel');
+  await expect(host.locator('#confirm-dialog')).toHaveCount(0);
+  await samRemove.click();
+  await host.keyboard.press('Escape');
+  await expect(host.locator('#confirm-dialog')).toHaveCount(0);
+  await samRemove.click();
+  await host.locator('#confirm-scrim').click({ position: { x: 5, y: 5 } });
+  await expect(host.locator('#confirm-dialog')).toHaveCount(0);
+  await host.waitForTimeout(1500);
+  expect((await selfOf(sam)).role).toBe('speaker');
+  await expect(host.locator(`.tile[data-pubkey="${samPk}"]`)).toBeVisible();
+  // Confirming removes Sam: back to listener, back on the feed.
+  await samRemove.click();
+  await host.click('#confirm-ok');
   await expect.poll(() => selfOf(sam).then((s) => s.role), { timeout: 15_000 }).toBe('listener');
   await expect.poll(() => links(sam), { timeout: 30_000 }).toEqual({ Hana: 'feed:connected' });
 });

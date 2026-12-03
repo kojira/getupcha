@@ -156,7 +156,11 @@ tile). Then the existing Connecting… → on-stage flow.
   speaking** button; the mic is requested inside that tap (iOS needs a user
   gesture), then it says hello as `speaker` and joins the mesh. The host can
   **Remove** a speaker (= `revoke`); the speaker stops its mic and falls back
-  to the feed. A speaker can also step down by itself.
+  to the feed. Remove (a small, secondary person-remove icon under the tile)
+  asks first in an M3 dialog — 「○○さんをステージから降ろしますか？」 /
+  "Remove ○○ from the stage?", 「リスナーに戻ります」, Cancel / **Remove**
+  (error colour); Esc or a tap on the scrim cancels. Dismissing a raised hand
+  is not destructive and does not ask. A speaker can also step down by itself.
 - A speaker who leaves (bye / 30 s silence) is dropped from the roster.
 
 ## Identity
