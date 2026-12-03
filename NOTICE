@@ -1,0 +1,9 @@
+GetupCha! (ゲラっちゃ！)
+
+This product bundles icon path data from Material Symbols
+(https://github.com/google/material-design-icons, npm @material-symbols/svg-400),
+Copyright Google LLC, licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
+The bundled paths are in src/icon-paths.ts (Rounded style, filled, weight 400).
+They are unmodified apart from being extracted from the SVG files.
