@@ -1,6 +1,7 @@
 import './style.css';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { Call, type ChatMessage, type Hand, type PeerView, type SelfView } from './call';
+import { parseConnectTimeouts } from './connect';
 import { t } from './i18n';
 import { DEFAULT_RELAYS, parseRelayList, type RelayStatus } from './relays';
 import { MAX_ROOM_NAME_LENGTH, cleanRoomName, deriveRoomKeys, formatRoomFragment, newRoomSecret, parseRoomFragment, type RoomLink, type RoomMode } from './room';
@@ -32,6 +33,8 @@ import { icon, iconButton, setIcon, setLabel, type IconName } from './icons';
 const NAME_KEY = 'nostr-call:name';
 const RELAYS_KEY = 'nostr-call:relays';
 const ICE_KEY = 'nostr-call:ice';
+/** test/debug override of the connect timeouts (JSON, see `ConnectTimeouts`) */
+const TIMEOUTS_KEY = 'nostr-call:timeouts';
 /** sessionStorage: the host's per-call secret key, so a reload of the host tab stays host. */
 const HOST_KEY_PREFIX = 'nostr-call:host:';
 const MAX_COMFORTABLE = 5;
@@ -779,6 +782,7 @@ function showCall(s: CallSetup) {
       localStream,
       audioCtx: s.audioCtx,
       iceServers: loadIceServers(),
+      connectTimeouts: parseConnectTimeouts(localStorage.getItem(TIMEOUTS_KEY)),
     },
     {
       onPeersChanged: render,
@@ -969,7 +973,7 @@ function showCall(s: CallSetup) {
       } else {
         tile.root.dataset.state = p.state;
         tile.stateEl.textContent =
-          p.state === 'connected' ? t.connected : p.state === 'failed' ? t.noPath(p.profile.name) : t.connecting;
+          p.state === 'connected' ? t.connected : p.state === 'failed' ? t.noPath(p.profile.name) : p.retrying ? t.stillConnecting : t.connecting;
       }
       const linkFailed = p.stage !== 'invited' && linked && p.state === 'failed';
       tile.retry.hidden = !linkFailed;

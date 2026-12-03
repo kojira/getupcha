@@ -175,7 +175,7 @@ test('broadcast: host + 1 speaker + 3 listeners, raise hand, chat, forged approv
   await expect.poll(() => links(sam), { timeout: 30_000 }).toEqual({ Hana: 'feed:connected' });
 });
 
-test('a listener with no direct path to the host sees "Couldn\'t connect"', async ({ browser }) => {
+test('a listener with no direct path to the host: auto-retry ("Still connecting…"), then "Having trouble connecting" + Retry', async ({ browser }) => {
   const host = await openPage(browser, 'Dave');
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();
@@ -183,6 +183,8 @@ test('a listener with no direct path to the host sees "Couldn\'t connect"', asyn
   // candidates, and there is no TURN server, so ICE can never succeed.
   const blocked = await openPage(browser, 'Erin', host.url());
   await blocked.evaluate(() => {
+    // Short windows for the test (the defaults are 60 s, then a 30 s retry).
+    localStorage.setItem('nostr-call:timeouts', JSON.stringify({ giveUpMs: 8000, retryMs: 8000, noOfferMs: 8000, recentCandidateMs: 2000 }));
     const Orig = RTCPeerConnection;
     (window as any).RTCPeerConnection = function (cfg: RTCConfiguration) {
       return new Orig({ ...cfg, iceTransportPolicy: 'relay' });
@@ -190,8 +192,14 @@ test('a listener with no direct path to the host sees "Couldn\'t connect"', asyn
     (window as any).RTCPeerConnection.prototype = Orig.prototype;
   });
   await blocked.click('#go');
-  const banner = /Couldn't connect to Dave \(no direct path\)|さんとつながりませんでした/;
-  await expect(blocked.locator('.notice.error')).toHaveText(banner, { timeout: 60_000 });
+  const hostTile = blocked.locator('.tile[data-role="host"]');
+  // First the automatic retry, without any failure shown.
+  await expect(hostTile).toContainText(/Still connecting…|まだ接続中…/, { timeout: 30_000 });
+  await expect(blocked.locator('.notice.error')).toHaveCount(0);
+  await expect(hostTile.locator('.retry')).toBeHidden();
+  // Then the softer failure, with Retry.
+  const banner = /Having trouble connecting to Dave|Daveさんとつながりにくい状態です/;
+  await expect(blocked.locator('.notice.error')).toHaveText(banner, { timeout: 30_000 });
   await expect(blocked.locator('.tile[data-state="failed"] .retry')).toBeVisible();
 });
 

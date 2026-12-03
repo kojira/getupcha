@@ -3,6 +3,7 @@
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import type { Event } from 'nostr-tools/core';
 import * as nip44 from 'nostr-tools/nip44';
+import { DEFAULT_CONNECT_TIMEOUTS, connectVerdict, type ConnectTimeouts } from './connect';
 import { IdentityVerifier, type IdentityProof, type VerifiedIdentity } from './identity';
 import { Mixer } from './mixer';
 import { RelayPool, type RelayStatus } from './relays';
@@ -43,10 +44,10 @@ export const STUN_SERVERS: RTCIceServer[] = [
 
 export const HELLO_INTERVAL_MS = 10_000;
 export const PEER_TIMEOUT_MS = 30_000;
-/** A pair that is not connected after this long is reported as "no direct path". */
-export const CONNECT_TIMEOUT_MS = 30_000;
 /** A non-offerer that has had no offer for this long nudges the offerer. */
 const NUDGE_AFTER_MS = 12_000;
+/** How often links that are not up are checked against `connectVerdict`. */
+const CONNECT_CHECK_MS = 1_000;
 /** Local ICE candidates are collected this long and sent as one event. */
 const ICE_BATCH_MS = 250;
 /** Opus bitrate of the mixed feed to each listener. */
@@ -74,6 +75,8 @@ export interface PeerView {
   /** the WebRTC link we have (or want) with this peer; null = none (e.g. listener ↔ speaker) */
   link: LinkKind | null;
   state: PeerState;
+  /** the first attempt gave up and we are retrying once on our own ("Still connecting…") */
+  retrying: boolean;
   stream: MediaStream | null;
   hasVideo: boolean;
   /**
@@ -170,6 +173,8 @@ export interface CallOptions {
   /** used by the host to mix the listener feed */
   audioCtx?: AudioContext;
   iceServers?: RTCIceServer[];
+  /** when a link counts as failed (tests shorten these); default DEFAULT_CONNECT_TIMEOUTS */
+  connectTimeouts?: ConnectTimeouts;
 }
 
 export interface CallEvents {
@@ -210,7 +215,14 @@ interface Peer {
   iceFlushTimer: ReturnType<typeof setTimeout> | null;
   stream: MediaStream | null;
   state: PeerState;
-  connectTimer: ReturnType<typeof setTimeout> | null;
+  /** the current attempt is a retry (automatic or the Retry button): if it gives up, show it */
+  retried: boolean;
+  /** the automatic retry is running (cleared on connect, on failure and on a manual Retry) */
+  autoRetrying: boolean;
+  /** when the last remote ICE candidate arrived (0 = none in this attempt) */
+  lastRemoteIce: number;
+  /** a getStats check of this peer is running */
+  checking: boolean;
   videoSender: RTCRtpSender | null;
   feedSender: RTCRtpSender | null;
   dc: RTCDataChannel | null;
@@ -227,6 +239,8 @@ export class Call {
   private helloTimer: ReturnType<typeof setInterval>;
   private sweepTimer: ReturnType<typeof setInterval>;
   private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private connectTimer: ReturnType<typeof setInterval>;
+  private readonly timeouts: ConnectTimeouts;
   private videoTrack: MediaStreamTrack | null = null;
   private left = false;
   private readonly startedAt = Math.floor(Date.now() / 1000);
@@ -306,6 +320,10 @@ export class Call {
     });
     this.helloTimer = setInterval(() => this.sendHello(), HELLO_INTERVAL_MS);
     this.sweepTimer = setInterval(() => this.sweep(), 5_000);
+    this.timeouts = opts.connectTimeouts ?? DEFAULT_CONNECT_TIMEOUTS;
+    this.connectTimer = setInterval(() => {
+      for (const p of this.peers.values()) void this.checkConnect(p);
+    }, CONNECT_CHECK_MS);
   }
 
   /** Our effective role: speaker needs the host's approval and our own mic. */
@@ -694,7 +712,10 @@ export class Call {
       iceFlushTimer: null,
       stream: null,
       state: 'new',
-      connectTimer: null,
+      retried: false,
+      autoRetrying: false,
+      lastRemoteIce: 0,
+      checking: false,
       videoSender: null,
       feedSender: null,
       dc: null,
@@ -723,6 +744,8 @@ export class Call {
       peer.link = wanted;
       peer.state = 'new';
       peer.attemptStart = Date.now();
+      peer.retried = false;
+      peer.autoRetrying = false;
       // Feed: the listener is polite. Mesh: the larger pubkey is.
       peer.polite = wanted === 'feed' ? this.role !== 'host' : isPolite(this.pubkey, peer.pubkey);
     }
@@ -986,19 +1009,22 @@ export class Call {
       if (peer.pc !== pc) return;
       const s = pc.connectionState;
       if (s === 'connected') {
+        // Also after we gave up: a late success clears the failure at once.
         peer.state = 'connected';
-        if (peer.connectTimer) clearTimeout(peer.connectTimer);
-        peer.connectTimer = null;
+        peer.retried = false;
+        peer.autoRetrying = false;
         if (peer.feedSender) void capBitrate(peer.feedSender);
       } else if (s === 'failed') {
-        peer.state = 'failed';
+        void this.checkConnect(peer);
       } else if (s === 'disconnected' || s === 'connecting' || s === 'new') {
         if (peer.state === 'connected') {
           peer.state = 'connecting';
+          // A dropped link gets a fresh clock (and a fresh automatic retry).
+          peer.attemptStart = Date.now();
+          peer.retried = false;
           // Our audio no longer reaches the host: back to "Connecting…" with a fresh clock.
           if (peer.pubkey === this.opts.hostPubkey && link === 'mesh' && this.claim === 'speaker') this.armStageTimer();
         }
-        if (s === 'disconnected') this.armConnectTimer(peer);
       }
       if (link === 'mesh') {
         if (peer.pubkey === this.opts.hostPubkey) this.emitSelf();
@@ -1007,7 +1033,6 @@ export class Call {
       }
       this.emit();
     };
-    this.armConnectTimer(peer);
     this.emit();
     return pc;
   }
@@ -1024,20 +1049,60 @@ export class Call {
     this.send({ type: 'ice', to: peer.pubkey, link: peer.link ?? undefined, candidates: peer.outgoingIce.splice(0) });
   }
 
-  private armConnectTimer(peer: Peer) {
-    if (peer.connectTimer) clearTimeout(peer.connectTimer);
-    peer.connectTimer = setTimeout(() => {
-      peer.connectTimer = null;
-      if (peer.pc && peer.pc.connectionState !== 'connected') {
-        peer.state = 'failed';
-        this.emit();
+  /**
+   * Gives a link that is not up a verdict (see `connectVerdict`): keep
+   * waiting, rebuild it once on our own ("Still connecting…"), or show
+   * "having trouble connecting" + Retry. Runs every CONNECT_CHECK_MS and on
+   * `failed`.
+   */
+  private async checkConnect(peer: Peer) {
+    if (this.left || !peer.link || peer.checking) return;
+    if (peer.state === 'connected' || peer.state === 'failed') return;
+    const pc = peer.pc;
+    const now = Date.now();
+    let pairSucceeded = false;
+    if (pc) {
+      peer.checking = true;
+      try {
+        (await pc.getStats()).forEach((r: any) => {
+          if (r.type === 'candidate-pair' && r.state === 'succeeded') pairSucceeded = true;
+        });
+      } catch {
+        /* closed */
+      } finally {
+        peer.checking = false;
       }
-    }, CONNECT_TIMEOUT_MS);
+      if (peer.pc !== pc) return;
+    }
+    // The state may have changed while getStats ran.
+    const state = peer.state as PeerState;
+    if (state === 'connected' || state === 'failed') return;
+    const verdict = connectVerdict(
+      {
+        retried: peer.retried,
+        elapsedMs: now - peer.attemptStart,
+        hasPc: !!pc,
+        connectionState: pc?.connectionState ?? null,
+        iceConnectionState: pc?.iceConnectionState ?? null,
+        pairSucceeded,
+        sinceRemoteCandidateMs: peer.lastRemoteIce ? now - peer.lastRemoteIce : null,
+      },
+      this.timeouts,
+    );
+    if (verdict === 'retry') {
+      this.retry(peer.pubkey);
+      peer.autoRetrying = true;
+      this.emit();
+    } else if (verdict === 'fail') {
+      // Keep the connection: if it still comes up, the failure clears itself.
+      peer.state = 'failed';
+      peer.autoRetrying = false;
+      this.emit();
+    }
   }
 
   private closePc(peer: Peer) {
-    if (peer.connectTimer) clearTimeout(peer.connectTimer);
-    peer.connectTimer = null;
+    peer.lastRemoteIce = 0;
     if (peer.iceFlushTimer) clearTimeout(peer.iceFlushTimer);
     peer.iceFlushTimer = null;
     peer.outgoingIce = [];
@@ -1081,6 +1146,7 @@ export class Call {
   private async onIce(peer: Peer, candidate: RTCIceCandidateInit) {
     const pc = peer.pc;
     if (!pc) return;
+    peer.lastRemoteIce = Date.now();
     if (!pc.remoteDescription) {
       // Relays may deliver ICE before the offer/answer.
       peer.pendingIce.push(candidate);
@@ -1131,14 +1197,10 @@ export class Call {
         p.lastNudge = now;
         this.send({ type: 'offer', to: p.pubkey, link: p.link ?? undefined, sdp: pc.localDescription.sdp });
       }
-      // We wait for the offerer but no offer came (lost on the relays?): nudge it,
-      // and give up with "no direct path" after the connect timeout.
-      if (!p.pc && p.link && !offersFirst(p.link, this.role, this.pubkey, p.pubkey)) {
-        const waited = now - p.attemptStart;
-        if (waited > CONNECT_TIMEOUT_MS && p.state !== 'failed') {
-          p.state = 'failed';
-          this.emit();
-        } else if (waited > NUDGE_AFTER_MS && now - p.lastNudge > NUDGE_AFTER_MS) {
+      // We wait for the offerer but no offer came (lost on the relays?): nudge it.
+      // `checkConnect` gives up after the no-offer timeout.
+      if (!p.pc && p.link && !offersFirst(p.link, this.role, this.pubkey, p.pubkey) && p.state !== 'failed') {
+        if (now - p.attemptStart > NUDGE_AFTER_MS && now - p.lastNudge > NUDGE_AFTER_MS) {
           p.lastNudge = now;
           this.nudge(p);
         }
@@ -1153,11 +1215,17 @@ export class Call {
     else this.send({ type: 'hello', to: peer.pubkey, role: this.role, retry: true });
   }
 
-  /** Reconnect to a peer that failed (e.g. after a network change). */
+  /**
+   * Reconnect to a peer that failed (e.g. after a network change): a fresh
+   * connection with its own, shorter window (`retryMs`). Also the automatic
+   * retry after the first attempt gives up.
+   */
   retry(pubkey: string) {
     const peer = this.peers.get(pubkey);
     if (!peer || !peer.link) return;
     this.closePc(peer);
+    peer.retried = true;
+    peer.autoRetrying = false;
     peer.lastNudge = Date.now();
     if (offersFirst(peer.link, this.role, this.pubkey, peer.pubkey)) this.createPc(peer, peer.link);
     else this.nudge(peer);
@@ -1226,6 +1294,7 @@ export class Call {
         role: p.role,
         link: p.link,
         state: p.state,
+        retrying: p.autoRetrying && p.state !== 'connected' && p.state !== 'failed',
         stream: p.stream,
         hasVideo: !!p.stream?.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted),
         stage: p.role === 'host' ? null : stageMemberState(this.roster.has(p.pubkey), p.claim === 'speaker', connected),
@@ -1244,6 +1313,7 @@ export class Call {
         role: 'listener',
         link: null,
         state: 'new',
+        retrying: false,
         stream: null,
         hasVideo: false,
         stage: 'invited',
@@ -1350,6 +1420,7 @@ export class Call {
     this.left = true;
     clearInterval(this.helloTimer);
     clearInterval(this.sweepTimer);
+    clearInterval(this.connectTimer);
     if (this.stageTimer) clearTimeout(this.stageTimer);
     if (this.statsTimer) clearInterval(this.statsTimer);
     for (const p of this.peers.values()) this.closePc(p);

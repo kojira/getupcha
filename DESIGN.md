@@ -346,8 +346,35 @@ reveals the **viewer's** IP address to the image host.
   description (relays may reorder) are queued.
 - `bye` on leave/page hide. Peers silent for 30 s are dropped.
 - **No TURN**: public STUN only (`stun.l.google.com:19302`,
-  `stun.cloudflare.com:3478`). If a pair reaches `failed` (or is not connected
-  after 30 s), the tile shows "Couldn't connect to <name> (no direct path)".
+  `stun.cloudflare.com:3478`). When a link counts as failed, see below.
+
+### Connect timing (v4)
+
+Over real relays on phones, signalling alone can take tens of seconds (relay
+latency, rate limits, mobile networks waking up), and a fixed 30 s timeout
+showed "couldn't connect" for links that then worked. So the decision is the
+pure function `connectVerdict` (`src/connect.ts`), checked every second per
+link that is not up (and at once on `connectionState === 'failed'`):
+
+- **First attempt** gives up only if `connectionState` is `failed`, or after
+  **60 s** (`giveUpMs`) with no candidate pair in `succeeded` (getStats) — and
+  not while ICE is still `checking` with a remote candidate in the last
+  **10 s** (`recentCandidateMs`): that is progress, keep waiting.
+- A **non-offerer** that has had no offer (despite the 12 s nudges) gives up
+  after **60 s** (`noOfferMs`).
+- Giving up the first time is quiet: an **automatic retry**, the same as the
+  Retry button (a fresh `RTCPeerConnection`, or a nudge to the offerer), with
+  its own **30 s** window (`retryMs`, same rules). The tile says
+  "Still connecting…" / 「まだ接続中…」.
+- Only when the retry gives up too: "Having trouble connecting to <name>" /
+  「○○さんとつながりにくい状態です」 as an error chip and on the tile, with
+  **Retry** (another 30 s window). The connection is kept: if it still
+  reaches `connected`, the chip, the tile text and the Retry button go away
+  at once. A link that drops after being up gets a fresh clock and a fresh
+  automatic retry.
+- Tests (or debugging) may override the values with
+  `localStorage['nostr-call:timeouts']` = JSON with any of `giveUpMs`,
+  `retryMs`, `noOfferMs`, `recentCandidateMs` (like `nostr-call:ice`).
 
 ## Media
 
