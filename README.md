@@ -1,4 +1,4 @@
-# getupcha（ゲラっちゃ）
+# GetupCha!（ゲラっちゃ！）
 
 Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
 10–30 listeners, text chat and raise hand — with no servers of our own.
@@ -27,7 +27,8 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
 
 1. Open the page, optionally give the room a **name** (shown to listeners
    before they join and as the page title), type your name, choose **who sees names** (fixed for the
-   room), press **Start a room (host)**. Allow the microphone.
+   room), press **Start a room (host)**. You start **muted**: the microphone is
+   asked for only when you first tap the mic button.
    - **Named – the host sees names** (default): listeners' names reach you only.
    - **Named – everyone sees the list**: everyone sees who is listening, and
      chat shows "X joined".
@@ -38,19 +39,24 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
    addresses (audio goes directly). The modes are enforced by the app, not by
    cryptography against a malicious host: a host cannot see names that were
    never sent, but it can log IP addresses.
-2. Press **Copy invite link** and share it.
-3. Raised hands appear under **Raised hands**: **Approve** puts someone on
-   stage, **Dismiss** lowers the hand. **Remove** on a speaker's tile sends
-   them back to listening. The card shows how many people listen and your
-   upload; a banner warns if your connection looks too weak.
+2. Press the **share** icon in the top bar and send the invite link.
+3. The **hand** icon in the top bar shows how many hands are raised; it opens
+   a sheet where **Approve** puts someone on stage and **Dismiss** lowers the
+   hand. The person-remove icon on a speaker's tile sends them back to
+   listening. The headphones chip shows how many people listen; the **ⓘ**
+   sheet has the invite text, the room mode, the IP note, who is listening and
+   your upload. Warnings (weak connection, no path) show as small chips.
 
 **Listener**
 
 1. Open the link, type your name, press **Join and listen**. No microphone is
    needed. If you hear nothing, press **Tap to listen**.
-2. Chat at the bottom (only messages sent after you joined; nothing is saved).
-3. Press **✋ Raise hand** to ask to speak. When the host approves, you get
+2. The latest chat lines float above the bottom bar; the **chat** icon (with
+   an unread count) opens the chat (only messages sent after you joined;
+   nothing is saved).
+3. Press the **hand** icon to ask to speak. When the host approves, you get
    "You can speak now": press **Start speaking** and allow the microphone.
+   You join the stage **muted**; tap the mic to talk.
    The button shows "Connecting…" until your audio reaches the host, then
    "You're on stage". After about 20 s without a connection it says "Having
    trouble connecting" with **Retry**. **Back to listening** leaves the stage.
@@ -93,8 +99,15 @@ people on stage only.
 npm install
 npm run dev        # http://localhost:5173/getupcha/
 npm test           # unit tests (vitest)
-npm run test:e2e   # broadcast, room modes, room name, logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
 ```
 
 See [DESIGN.md](DESIGN.md) for the design and what comes next.
+
+## Third-party notices
+
+The UI icons are [Material Symbols](https://github.com/google/material-design-icons)
+(Rounded, filled) by Google, used under the Apache License 2.0. Their SVG
+paths are bundled in `src/icon-paths.ts`; nothing is loaded from Google at
+runtime. See [NOTICE](NOTICE).

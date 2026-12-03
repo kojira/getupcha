@@ -26,6 +26,7 @@ import {
   type StoredLogin,
 } from './login';
 import { SpeakingMeter } from './speaking';
+import { icon, iconButton, setIcon, setLabel, type IconName } from './icons';
 
 // localStorage keys keep the first project name so saved names/settings survive the rename.
 const NAME_KEY = 'nostr-call:name';
@@ -72,10 +73,10 @@ function fromHex(s: string): Uint8Array | null {
   return new Uint8Array(s.match(/../g)!.map((h) => parseInt(h, 16)));
 }
 
-function settingsPanel(): HTMLElement {
-  const area = el('textarea', { value: loadRelays().join('\n') });
-  const save = el('button', { textContent: t.save });
-  const reset = el('button', { textContent: t.reset });
+function settingsBody(): HTMLElement {
+  const area = el('textarea', { id: 'relay-list', value: loadRelays().join('\n') });
+  const save = el('button', { className: 'btn tonal', type: 'button', textContent: t.save });
+  const reset = el('button', { className: 'btn text', type: 'button', textContent: t.reset });
   save.onclick = () => {
     const list = parseRelayList(area.value);
     if (list.length) localStorage.setItem(RELAYS_KEY, list.join('\n'));
@@ -85,14 +86,7 @@ function settingsPanel(): HTMLElement {
     localStorage.removeItem(RELAYS_KEY);
     area.value = DEFAULT_RELAYS.join('\n');
   };
-  return el(
-    'details',
-    { className: 'card' },
-    el('summary', { textContent: t.settings }),
-    el('label', { textContent: t.relays }),
-    area,
-    el('div', { className: 'row' }, save, reset),
-  );
+  return el('div', {}, el('label', { htmlFor: 'relay-list', textContent: t.relays }), area, el('div', { className: 'row' }, save, reset));
 }
 
 function nameField(): HTMLInputElement {
@@ -109,8 +103,9 @@ function nameField(): HTMLInputElement {
 function setRoomTitle(h1: HTMLElement, roomName: string | undefined) {
   const name = roomName ? cleanRoomName(roomName) : '';
   h1.textContent = name || t.title;
+  h1.title = name || t.title;
   h1.dataset.roomName = name ?? '';
-  document.title = name ? `${name} – ${t.title}` : t.title;
+  document.title = name ? `${name} · ${t.title}` : t.title;
 }
 
 function modeBadge(mode: RoomMode): string {
@@ -121,15 +116,15 @@ function modeNote(mode: RoomMode): string {
   return mode === 'anonymous' ? t.modeNoteAnonymous : mode === 'named-everyone' ? t.modeNoteNamedEveryone : t.modeNoteNamedHost;
 }
 
-/** The room mode as a small badge plus what it means for you (start screen and in the room). */
-function modeInfo(mode: RoomMode): HTMLElement {
-  const box = el(
-    'div',
-    { className: 'mode-info', id: 'mode-info' },
-    el('span', { className: 'badge mode', id: 'mode-badge', textContent: modeBadge(mode) }),
-    el('span', { id: 'mode-note', textContent: modeNote(mode) }),
-    el('p', { className: 'muted small', id: 'ip-note', textContent: t.ipNote }),
-  );
+function modeIcon(mode: RoomMode): IconName {
+  return mode === 'anonymous' ? 'visibility_off' : mode === 'named-everyone' ? 'group' : 'person';
+}
+
+/** The room mode as a badge plus what it means for you; `withIpNote` adds the IP note (Info sheets). */
+function modeInfo(mode: RoomMode, withIpNote: boolean): HTMLElement {
+  const badge = el('span', { className: 'chip static', id: 'mode-badge' }, icon(modeIcon(mode)), modeBadge(mode));
+  const box = el('div', { className: 'mode-info', id: 'mode-info' }, badge, el('span', { className: 'body-small', id: 'mode-note', textContent: modeNote(mode) }));
+  if (withIpNote) box.append(el('p', { className: 'body-small muted', id: 'ip-note', textContent: t.ipNote }));
   box.dataset.mode = mode;
   return box;
 }
@@ -144,23 +139,89 @@ function modePicker(): { root: HTMLElement; value(): RoomMode } {
   const root = el('fieldset', { className: 'mode-picker', id: 'mode-picker' }, el('legend', { textContent: t.modeTitle }));
   for (const [mode, label] of options) {
     const input = el('input', { type: 'radio', name: 'mode', value: mode, checked: mode === 'named-host', id: `mode-${mode}` });
-    root.append(el('label', { className: 'radio' }, input, label));
+    root.append(el('label', { className: 'radio' }, input, icon(modeIcon(mode)), label));
   }
-  root.append(el('p', { className: 'muted small', textContent: t.modeFixed }));
   return {
     root,
     value: () => ((root.querySelector('input[name=mode]:checked') as HTMLInputElement | null)?.value as RoomMode) ?? 'named-host',
   };
 }
 
+interface Sheet {
+  root: HTMLElement;
+  body: HTMLElement;
+  isOpen(): boolean;
+  open(): void;
+  close(): void;
+  /** called after open/close */
+  onToggle?: (open: boolean) => void;
+}
+
 /**
- * "Join as": Guest (name only, the default) or the logged-in account, plus
- * the optional logins: Nostr (NIP-07 extension, NIP-46 bunker:// or
- * nostrconnect:// QR over the room relays) and Bluesky (OAuth).
+ * An M3 modal bottom sheet: scrim, drag handle (drag down to close), title,
+ * close button. Hidden (not just off screen) while closed.
  */
+function makeSheet(id: string, title: string, ...content: (Node | string)[]): Sheet {
+  const body = el('div', { className: 'sheet-body' }, ...content);
+  const closeBtn = iconButton('close', t.close, { id: `${id}-close` });
+  const heading = el('h2', { className: 'sheet-title', id: `${id}-title`, textContent: title });
+  const handle = el('div', { className: 'sheet-handle' });
+  const panel = el('section', { className: 'sheet', id, hidden: true, tabIndex: -1 }, handle, el('header', { className: 'sheet-header' }, heading, closeBtn), body);
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-modal', 'true');
+  panel.setAttribute('aria-labelledby', heading.id);
+  const scrim = el('div', { className: 'scrim', id: `${id}-scrim`, hidden: true });
+  const root = el('div', { className: 'sheet-host' }, scrim, panel);
+  let opener: HTMLElement | null = null;
+  const sheet: Sheet = {
+    root,
+    body,
+    isOpen: () => !panel.hidden,
+    open() {
+      for (const other of openSheets) if (other !== sheet) other.close();
+      opener = document.activeElement as HTMLElement | null;
+      panel.hidden = scrim.hidden = false;
+      panel.style.transform = '';
+      openSheets.add(sheet);
+      panel.focus({ preventScroll: true });
+      sheet.onToggle?.(true);
+    },
+    close() {
+      if (panel.hidden) return;
+      panel.hidden = scrim.hidden = true;
+      openSheets.delete(sheet);
+      opener?.focus?.({ preventScroll: true });
+      sheet.onToggle?.(false);
+    },
+  };
+  closeBtn.onclick = () => sheet.close();
+  scrim.onclick = () => sheet.close();
+  panel.onkeydown = (e) => {
+    if (e.key === 'Escape') sheet.close();
+  };
+  // Drag the handle down to close.
+  let startY: number | null = null;
+  handle.onpointerdown = (e) => {
+    startY = e.clientY;
+    handle.setPointerCapture(e.pointerId);
+  };
+  handle.onpointermove = (e) => {
+    if (startY !== null) panel.style.transform = `translateY(${Math.max(0, e.clientY - startY)}px)`;
+  };
+  handle.onpointerup = (e) => {
+    if (startY === null) return;
+    const dy = e.clientY - startY;
+    startY = null;
+    panel.style.transform = '';
+    if (dy > 80) sheet.close();
+  };
+  return sheet;
+}
+const openSheets = new Set<Sheet>();
+
 function identityPanel(onChange: () => void): { root: HTMLElement; useAccount(): StoredLogin | null } {
   const root = el('fieldset', { className: 'identity', id: 'identity' });
-  const status = el('div', { className: 'banner error', id: 'login-error', hidden: true });
+  const status = el('div', { className: 'notice error', id: 'login-error', hidden: true });
   let connectAbort: AbortController | null = null;
 
   const fail = (e: unknown) => {
@@ -284,7 +345,7 @@ function identityPanel(onChange: () => void): { root: HTMLElement; useAccount():
         ),
       );
     }
-    root.append(el('p', { className: 'muted small', id: 'identity-note', textContent: t.identityNote }), status);
+    root.append(status);
   }
   render();
   return {
@@ -298,16 +359,17 @@ function identityPanel(onChange: () => void): { root: HTMLElement; useAccount():
 
 function showStart(link: RoomLink | null, error?: string) {
   app.replaceChildren();
+  app.className = 'start-view';
   const name = nameField();
   const picker = link ? null : modePicker();
   const roomNameInput = link
     ? null
     : el('input', { id: 'room-name', placeholder: t.roomNamePlaceholder, maxLength: MAX_ROOM_NAME_LENGTH, autocomplete: 'off' });
-  const heading = el('h1', { id: 'room-title' });
+  const heading = el('h1', { id: 'room-title', className: 'title-large' });
   setRoomTitle(heading, link?.name);
   const identity = identityPanel(() => {});
-  const go = el('button', { className: 'primary', id: 'go', textContent: link ? t.joinCall : t.newCall });
-  const errorBox = el('div', { className: 'banner error', hidden: !error, textContent: error ?? '' });
+  const go = el('button', { className: 'btn filled wide', id: 'go', type: 'button', textContent: link ? t.joinCall : t.newCall });
+  const errorBox = el('div', { className: 'notice error', role: 'alert', hidden: !error, textContent: error ?? '' });
   go.onclick = async () => {
     const n = name.value.trim() || t.namePlaceholder.replace(/^.*[:：]\s*/, '');
     localStorage.setItem(NAME_KEY, n);
@@ -324,23 +386,35 @@ function showStart(link: RoomLink | null, error?: string) {
   name.onkeydown = (e) => {
     if (e.key === 'Enter') go.click();
   };
+  const info = makeSheet(
+    'info-sheet',
+    t.info,
+    el('p', { className: 'body-medium', textContent: t.tagline }),
+    el('p', { className: 'body-small muted', id: 'ip-note', textContent: t.ipNote }),
+    ...(link ? [] : [el('p', { className: 'body-small muted', textContent: t.modeFixed })]),
+    el('p', { className: 'body-small muted', textContent: t.privacy }),
+    el('p', { className: 'body-small muted', id: 'identity-note', textContent: t.identityNote }),
+  );
+  const settings = makeSheet('settings-sheet', t.settings, settingsBody());
+  const infoBtn = iconButton('info', t.info, { id: 'info-button' });
+  infoBtn.onclick = () => info.open();
+  const settingsBtn = iconButton('settings', t.settings, { id: 'settings-button' });
+  settingsBtn.onclick = () => settings.open();
   app.append(
-    heading,
-    el('p', { className: 'muted', textContent: t.tagline }),
+    el('header', { className: 'top-bar' }, heading, el('div', { className: 'top-actions' }, infoBtn, settingsBtn)),
     el(
       'div',
-      { className: 'card' },
+      { className: 'start-body' },
       ...(roomNameInput ? [el('label', { htmlFor: 'room-name', textContent: t.roomName }), roomNameInput] : []),
       el('label', { htmlFor: 'name', textContent: t.yourName }),
       name,
       identity.root,
-      picker ? picker.root : modeInfo(link!.mode),
-      el('p'),
-      go,
+      picker ? picker.root : modeInfo(link!.mode, false),
       errorBox,
+      go,
     ),
-    el('p', { className: 'muted', textContent: t.privacy }),
-    settingsPanel(),
+    info.root,
+    settings.root,
   );
 }
 
@@ -366,8 +440,8 @@ async function startCall(link: RoomLink | null, name: string, newMode: RoomMode,
       role = 'listener';
     }
   }
-  // Only the host needs the mic up front; listeners ask when the host approves them.
-  const localStream = role === 'host' ? await getMic() : null;
+  // The host starts muted on a silent placeholder track; the mic is asked for at the first unmute.
+  const localStream = role === 'host' ? silentStream(audioCtx) : null;
   if (role === 'host') {
     history.replaceState(null, '', '#' + formatRoomFragment(link!));
     sessionStorage.setItem(HOST_KEY_PREFIX + link!.hostPubkey, toHex(secretKey));
@@ -382,6 +456,13 @@ function getMic(): Promise<MediaStream> {
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     video: false,
   });
+}
+
+/** A disabled, silent audio track so the host's links and mix exist before the mic is on. */
+function silentStream(ctx: AudioContext): MediaStream {
+  const stream = ctx.createMediaStreamDestination().stream;
+  for (const tr of stream.getAudioTracks()) tr.enabled = false;
+  return new MediaStream(stream.getAudioTracks());
 }
 
 interface CallSetup {
@@ -402,46 +483,76 @@ interface TileParts {
   video: HTMLVideoElement;
   audio: HTMLAudioElement | null;
   nameEl: HTMLElement;
+  /** role chips and the verified chip, under the name */
+  subEl: HTMLElement;
   stateEl: HTMLElement;
+  micBadge: HTMLElement;
+  actions: HTMLElement;
   retry: HTMLButtonElement;
   remove: HTMLButtonElement;
   meter: SpeakingMeter | null;
   stream: MediaStream | null;
 }
 
+/**
+ * A stage member: the round avatar (speaking ring, status dot at its edge),
+ * then below it the name, the role/verified chips and the connection state.
+ * Nothing covers the avatar; only a video tile overlays its label, at the
+ * bottom edge over a scrim. Tapping a video toggles in-page full screen.
+ */
 function makeTile(name: string, isLocal: boolean): TileParts {
   const avatar = el('div', { className: 'avatar' });
+  const micBadge = el('span', { className: 'mic-badge', hidden: true }, icon('mic_off'));
+  const avatarWrap = el('div', { className: 'avatar-wrap' }, avatar, el('span', { className: 'dot' }), micBadge);
   const video = el('video', { autoplay: true, muted: true, playsInline: true, hidden: true });
   video.setAttribute('playsinline', '');
-  const nameEl = el('div');
-  const stateEl = el('div', { className: 'state' });
-  const retry = el('button', { className: 'retry', textContent: t.retry, hidden: true });
-  const remove = el('button', { className: 'remove', textContent: t.remove, hidden: true });
-  const root = el('div', { className: 'tile' }, avatar, video, el('div', { className: 'label' }, nameEl, stateEl), retry, remove);
+  const nameEl = el('div', { className: 'name' });
+  const subEl = el('span', { className: 'sub' });
+  const stateEl = el('span', { className: 'state' });
+  const retry = el('button', { className: 'btn tonal small retry', type: 'button', textContent: t.retry, hidden: true });
+  const remove = iconButton('person_remove', t.remove, { className: 'remove', hidden: true });
+  const actions = el('div', { className: 'tile-actions' }, retry, remove);
+  const root = el('div', { className: 'tile' }, avatarWrap, video, el('div', { className: 'label' }, nameEl, el('div', { className: 'meta' }, subEl, stateEl)), actions);
+  const syncRatio = () => {
+    if (video.videoWidth && video.videoHeight) root.style.setProperty('--ar', `${video.videoWidth} / ${video.videoHeight}`);
+  };
+  video.onloadedmetadata = syncRatio;
+  video.onresize = syncRatio;
+  video.onclick = () => root.classList.toggle('fullscreen');
   let audio: HTMLAudioElement | null = null;
   if (!isLocal) {
     audio = el('audio', { autoplay: true });
     audio.setAttribute('playsinline', '');
     root.append(audio);
   }
-  const parts: TileParts = { root, avatar, video, audio, nameEl, stateEl, retry, remove, meter: null, stream: null };
-  setTileName(parts, name);
+  const parts: TileParts = { root, avatar, video, audio, nameEl, subEl, stateEl, micBadge, actions, retry, remove, meter: null, stream: null };
+  setTileName(parts, name, [], undefined);
   return parts;
 }
 
-function setTileName(p: TileParts, name: string, profile?: Profile) {
-  p.nameEl.replaceChildren(name);
-  if (profile?.verified) p.nameEl.append(verifiedBadge(profile));
-  const icon = profile?.verified ? profile.iconUrl : undefined;
-  const current = p.avatar.querySelector('img')?.getAttribute('src') ?? undefined;
-  if (icon && icon !== current) p.avatar.replaceChildren(avatarImg(icon));
-  else if (!icon) p.avatar.textContent = (Array.from(name)[0] ?? '?').toUpperCase();
+function setTileVideo(p: TileParts, on: boolean) {
+  p.video.hidden = !on;
+  p.root.classList.toggle('has-video', on);
+  if (!on) p.root.classList.remove('fullscreen');
 }
 
-/** ✓ + handle for a profile whose proof we checked ourselves. */
+/** Name on one line; role chips ("You", "Host", …) and ✓ + handle on the line below. */
+function setTileName(p: TileParts, name: string, chips: string[], profile?: Profile) {
+  p.nameEl.textContent = name;
+  p.nameEl.title = name;
+  p.subEl.replaceChildren(...chips.map((c) => el('span', { className: 'chip assist', textContent: c })));
+  if (profile?.verified) p.subEl.append(verifiedBadge(profile));
+  const iconUrl = profile?.verified ? profile.iconUrl : undefined;
+  const current = p.avatar.querySelector('img')?.getAttribute('src') ?? undefined;
+  if (iconUrl && iconUrl !== current) p.avatar.replaceChildren(avatarImg(iconUrl));
+  else if (!iconUrl) p.avatar.textContent = (Array.from(name)[0] ?? '?').toUpperCase();
+}
+
+/** ✓ (check_circle) + handle for a profile whose proof we checked ourselves. */
 function verifiedBadge(p: Profile): HTMLElement {
-  const b = el('span', { className: 'verified', textContent: `✓ ${p.handle ?? ''}`.trim() });
+  const b = el('span', { className: 'verified' }, icon('check_circle'), el('span', { className: 'handle', textContent: p.handle ?? '' }));
   b.title = t.verifiedTitle(p.source === 'bluesky' ? 'Bluesky' : 'Nostr', p.handle ?? '');
+  b.setAttribute('aria-label', b.title);
   b.dataset.source = p.source ?? '';
   return b;
 }
@@ -461,102 +572,165 @@ function roleLabel(role: Role): string {
   return role === 'host' ? t.host : role === 'speaker' ? t.speaker : '';
 }
 
+/** A small count badge on an icon button (chat unread, raised hands). */
+function setBadge(button: HTMLElement, n: number) {
+  let b = button.querySelector<HTMLElement>('.count-badge');
+  if (!b) {
+    b = el('span', { className: 'count-badge' });
+    b.setAttribute('aria-hidden', 'true');
+    button.append(b);
+  }
+  b.hidden = n === 0;
+  b.textContent = n > 99 ? '99+' : String(n);
+}
+
 function showCall(s: CallSetup) {
   app.replaceChildren();
+  app.className = 'room-view';
   const isHost = s.role === 'host';
-  const heading = el('h1', { id: 'room-title' });
+  const heading = el('h1', { id: 'room-title', className: 'title-large' });
   let roomName = s.link.name ?? '';
   setRoomTitle(heading, roomName);
   const tiles = el('div', { className: 'tiles', id: 'tiles' });
-  const banners = el('div');
-  const toast = el('div', { className: 'toast', id: 'toast', hidden: true });
-  const relayLine = el('p', { className: 'muted', id: 'relays' });
-  const status = el('p', { className: 'muted', id: 'status', textContent: isHost ? '' : t.hostAway });
-  const listenerCount = el('span', { className: 'pill', id: 'listener-count', textContent: t.listening(0) });
+  /** persistent warnings (weak uplink, too many on stage, no path) as small chips */
+  const notices = el('div', { className: 'notices', id: 'notices' });
+  const toast = el('div', { className: 'snackbar', id: 'toast', role: 'status', hidden: true });
+  const relayLine = el('p', { className: 'body-small muted', id: 'relays' });
+  const status = el('span', { className: 'chip static status', id: 'status', textContent: isHost ? '' : t.hostAway, hidden: isHost });
+  const listenerCount = el('button', { className: 'chip count', id: 'listener-count', type: 'button' }, icon('headphones'), el('span', { textContent: '0' }));
+  const setListenerCount = (n: number) => {
+    listenerCount.lastElementChild!.textContent = String(n);
+    setLabel(listenerCount, t.listening(n));
+  };
+  setListenerCount(0);
+  const setStatus = (text: string) => {
+    status.textContent = text;
+    status.hidden = !text;
+  };
   /** who is listening, as far as the room mode lets us know */
-  const audienceLine = el('p', { className: 'muted', id: 'audience', hidden: true });
+  const audienceLine = el('p', { className: 'body-small', id: 'audience', hidden: true });
   let roomMode = s.link.mode;
-  let modeBox = modeInfo(roomMode);
-  const uploadLine = el('p', { className: 'muted', id: 'upload', hidden: true });
-  const identityLine = el('p', { className: 'muted small', id: 'identity-line', hidden: !s.login });
+  let modeBox = modeInfo(roomMode, true);
+  const modeButton = iconButton(modeIcon(roomMode), t.modeDetails(modeBadge(roomMode)), { id: 'mode-button' });
+  const uploadLine = el('p', { className: 'body-small muted', id: 'upload', hidden: true });
+  const identityLine = el('p', { className: 'body-small', id: 'identity-line', hidden: !s.login });
   const inviteUrl = location.href;
-  const copy = el('button', { id: 'copy', textContent: t.copyLink });
-  copy.onclick = async () => {
+  const copy = iconButton('share', t.copyLink, { id: 'copy', hidden: !isHost });
+  const copyText = el('button', { className: 'btn tonal', id: 'copy-text', type: 'button', hidden: !isHost }, icon('share'), t.copyLink);
+  const share = async () => {
     try {
       if (navigator.share && /Mobi|Android|iPhone|iPad/.test(navigator.userAgent)) {
         await navigator.share({ title: t.title, url: inviteUrl });
       } else {
         await navigator.clipboard.writeText(inviteUrl);
-        copy.textContent = t.copied;
-        setTimeout(() => (copy.textContent = t.copyLink), 1500);
+        showToast(t.copied);
       }
     } catch {
       /* user cancelled */
     }
   };
-  const tapListen = el('button', { className: 'primary', id: 'tap-listen', textContent: t.tapListen, hidden: true });
+  copy.onclick = share;
+  copyText.onclick = share;
+  const tapListen = el('button', { className: 'btn filled', id: 'tap-listen', type: 'button', textContent: t.tapListen, hidden: true });
 
   // The host's mixed feed (listeners only).
   const feedAudio = el('audio', { id: 'feed-audio', autoplay: true });
   feedAudio.setAttribute('playsinline', '');
 
-  // Raised hands (host only).
+  // Info sheet: everything long lives here.
+  const infoSheet = makeSheet(
+    'info-sheet',
+    t.info,
+    el('p', { className: 'body-medium', textContent: t.shareHint, hidden: !isHost }),
+    copyText,
+    modeBox,
+    identityLine,
+    audienceLine,
+    uploadLine,
+    el('p', { className: 'body-small muted', id: 'chat-note', textContent: t.chatNote }),
+    el('p', { className: 'body-small muted', textContent: t.privacy }),
+    relayLine,
+  );
+  const infoBtn = iconButton('info', t.info, { id: 'info-button' });
+  infoBtn.onclick = () => infoSheet.open();
+  modeButton.onclick = () => infoSheet.open();
+  listenerCount.onclick = () => infoSheet.open();
+
+  // Raised hands (host only): a hand icon with a count, opening a sheet.
   const handsList = el('ul', { className: 'hands', id: 'hands' });
-  const handsCard = el('div', { className: 'card', hidden: !isHost }, el('h2', { textContent: t.hands }), handsList);
+  const handsSheet = makeSheet('hands-sheet', t.hands, handsList);
+  const handsButton = iconButton('back_hand', t.hands, { id: 'hands-button', hidden: !isHost });
+  handsButton.onclick = () => handsSheet.open();
 
-  // Chat.
+  // Chat: a sheet behind the chat icon (unread badge) and the latest lines over the stage.
   const chatLog = el('ol', { className: 'chat-log', id: 'chat-log' });
+  const chatOverlay = el('ol', { className: 'chat-overlay', id: 'chat-overlay' });
+  chatOverlay.setAttribute('aria-hidden', 'true');
   const chatInput = el('input', { id: 'chat-input', placeholder: t.chatPlaceholder, maxLength: MAX_CHAT_LENGTH, autocomplete: 'off' });
-  const chatSend = el('button', { id: 'chat-send', textContent: t.send });
-  const chatHint = el('p', { className: 'muted small', id: 'chat-hint', textContent: t.chatNote });
+  chatInput.setAttribute('aria-label', t.chatPlaceholder);
+  const chatSend = iconButton('send', t.send, { id: 'chat-send', className: 'filled' });
+  chatSend.type = 'submit';
+  const chatHint = el('p', { className: 'body-small muted', id: 'chat-hint', hidden: true });
   const chatForm = el('form', { className: 'chat-form' }, chatInput, chatSend);
-  const chatCard = el('div', { className: 'card chat' }, el('h2', { textContent: t.chat }), chatHint, chatLog, chatForm);
+  const chatSheet = makeSheet('chat-sheet', t.chat, chatLog, chatHint, chatForm);
+  chatSheet.root.classList.add('chat-sheet-host');
+  const chatButton = iconButton('chat', t.chat, { id: 'chat-button' });
+  let unread = 0;
+  chatButton.onclick = () => chatSheet.open();
+  chatSheet.onToggle = (open) => {
+    if (open) {
+      unread = 0;
+      setBadge(chatButton, 0);
+      setLabel(chatButton, t.chatUnread(0));
+      chatLog.scrollTop = chatLog.scrollHeight;
+      chatInput.focus({ preventScroll: true });
+    }
+    chatOverlay.hidden = open;
+  };
 
-  // Controls.
-  const hand = el('button', { id: 'hand', textContent: t.raiseHand, hidden: isHost });
-  const startSpeak = el('button', { className: 'primary', id: 'start-speaking', textContent: t.startSpeaking, hidden: true });
-  const stageStatus = el('span', { className: 'stage-status', id: 'stage-status', hidden: true });
-  const stageRetry = el('button', { id: 'stage-retry', textContent: t.retry, hidden: true });
-  const stopSpeak = el('button', { id: 'stop-speaking', textContent: t.stopSpeaking, hidden: true });
-  const mute = el('button', { id: 'mute', textContent: t.mute, hidden: !isHost });
-  const camera = el('button', { id: 'camera', textContent: t.cameraOn, hidden: !isHost });
-  const leave = el('button', { className: 'danger', id: 'leave', textContent: t.leave });
+  // Controls (bottom bar).
+  const hand = iconButton('back_hand', t.raiseHand, { id: 'hand', hidden: isHost });
+  hand.setAttribute('aria-pressed', 'false');
+  const startSpeak = el('button', { className: 'btn filled', id: 'start-speaking', type: 'button', textContent: t.startSpeaking, hidden: true });
+  const stageStatus = el('span', { className: 'chip static stage-status', id: 'stage-status', hidden: true });
+  const stageRetry = el('button', { className: 'btn tonal small', id: 'stage-retry', type: 'button', textContent: t.retry, hidden: true });
+  const stopSpeak = iconButton('headphones', t.stopSpeaking, { id: 'stop-speaking', hidden: true });
+  const mute = iconButton('mic_off', t.micOn, { id: 'mute', className: 'fab', hidden: !isHost });
+  const camera = iconButton('videocam_off', t.cameraOn, { id: 'camera', hidden: !isHost });
+  camera.setAttribute('aria-pressed', 'false');
+  const leave = iconButton('call_end', t.leave, { id: 'leave', className: 'danger' });
 
   app.append(
-    heading,
     el(
-      'div',
-      { className: 'card' },
-      el('p', { className: 'muted', textContent: t.shareHint, hidden: !isHost }),
-      el('div', { className: 'row' }, copy, listenerCount, tapListen),
-      audienceLine,
-      uploadLine,
-      modeBox,
-      identityLine,
+      'header',
+      { className: 'top-bar' },
+      heading,
+      el('div', { className: 'top-actions' }, listenerCount, modeButton, handsButton, copy, infoBtn),
     ),
-    toast,
-    banners,
-    el('h2', { textContent: t.stage }),
-    status,
-    tiles,
+    el(
+      'section',
+      { className: 'stage', id: 'stage' },
+      el('div', { className: 'stage-top' }, status, stageStatus, stageRetry, tapListen, notices),
+      tiles,
+      chatOverlay,
+    ),
     feedAudio,
-    handsCard,
-    chatCard,
-    relayLine,
-    el('p', { className: 'muted', textContent: t.privacy }),
-    el('div', { className: 'controls' }, hand, startSpeak, stageStatus, stageRetry, stopSpeak, mute, camera, leave),
+    el('nav', { className: 'controls', id: 'controls' }, chatButton, hand, stopSpeak, startSpeak, camera, mute, leave),
+    toast,
+    infoSheet.root,
+    handsSheet.root,
+    chatSheet.root,
   );
-  copy.hidden = !isHost;
 
   let localStream = s.localStream;
-  const local = makeTile(`${s.name} (${t.you}${isHost ? ' · ' + t.host : ''})`, true);
+  const local = makeTile(s.name, true);
   local.root.dataset.state = 'connected';
   local.root.hidden = !isHost;
   local.root.id = 'local-tile';
   // Approved, not started yet: our own pending tile with its own Start speaking button.
-  const tileStart = el('button', { className: 'primary pulse tile-start', id: 'tile-start-speaking', textContent: t.startSpeaking, hidden: true });
+  const tileStart = el('button', { className: 'btn filled pulse tile-start', id: 'tile-start-speaking', type: 'button', textContent: t.startSpeaking, hidden: true });
   tileStart.onclick = () => startSpeak.click();
-  local.root.append(tileStart);
+  local.actions.append(tileStart);
   if (localStream) local.meter = new SpeakingMeter(s.audioCtx, localStream);
   tiles.append(local.root);
 
@@ -564,12 +738,24 @@ function showCall(s: CallSetup) {
   /** listeners: who the host says is speaking */
   let speakingFromHost = new Set<string>();
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
-  function showToast(text: string) {
+  function showToast(text: string, error = false) {
     toast.textContent = text;
+    toast.classList.toggle('error', error);
     toast.hidden = false;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toast.hidden = true), 5000);
   }
+
+  /** Lays out the stage: how many members are shown and how many have video. */
+  function layoutStage() {
+    const shown = [...tiles.children].filter((c) => !(c as HTMLElement).hidden);
+    tiles.dataset.count = String(shown.length);
+    tiles.dataset.videos = String(shown.filter((c) => c.classList.contains('has-video')).length);
+  }
+  /** Everyone starts muted. The host has a silent placeholder until the first unmute asks for the mic. */
+  let muted = true;
+  let hostMicReady = false;
+  let camTrack: MediaStreamTrack | null = null;
 
   const call = new Call(
     {
@@ -659,11 +845,20 @@ function showCall(s: CallSetup) {
   let weak = false;
   let failed: string[] = [];
   let stageCount = 1;
+  /** Persistent warnings as small chips over the stage; the full text is the chip's label and tooltip. */
   function renderBanners() {
-    banners.replaceChildren();
-    if (stageCount > MAX_COMFORTABLE) banners.append(el('div', { className: 'banner', textContent: t.tooMany(stageCount) }));
-    if (weak) banners.append(el('div', { className: 'banner', id: 'weak-uplink', textContent: t.weakUplink }));
-    for (const n of failed) banners.append(el('div', { className: 'banner error', textContent: t.noPath(n) }));
+    const chip = (text: string, error: boolean, id?: string) => {
+      const c = el('div', { className: `notice${error ? ' error' : ''}`, textContent: text, title: text });
+      c.setAttribute('role', error ? 'alert' : 'status');
+      if (id) c.id = id;
+      return c;
+    };
+    const next: HTMLElement[] = [];
+    if (stageCount > MAX_COMFORTABLE) next.push(chip(t.tooMany(stageCount), false));
+    if (weak) next.push(chip(t.weakUplink, false, 'weak-uplink'));
+    for (const n of failed) next.push(chip(t.noPath(n), true));
+    // Unchanged: leave the DOM alone so screen readers do not repeat it.
+    if (next.map((n) => n.textContent).join('\n') !== [...notices.children].map((n) => n.textContent).join('\n')) notices.replaceChildren(...next);
   }
 
   let lastRole: Role = s.role;
@@ -686,12 +881,15 @@ function showCall(s: CallSetup) {
     if (self.mode !== roomMode) {
       // The host's hello says a stricter mode than the link: show that one.
       roomMode = self.mode;
-      const next = modeInfo(roomMode);
+      const next = modeInfo(roomMode, true);
       modeBox.replaceWith(next);
       modeBox = next;
+      setIcon(modeButton, modeIcon(roomMode));
+      setLabel(modeButton, t.modeDetails(modeBadge(roomMode)));
     }
     hand.hidden = isHost || speaking || self.approved;
-    hand.textContent = self.handRaised ? t.lowerHand : t.raiseHand;
+    setLabel(hand, self.handRaised ? t.lowerHand : t.raiseHand);
+    hand.setAttribute('aria-pressed', String(self.handRaised));
     hand.classList.toggle('on', self.handRaised);
     // Start speaking → "Connecting…" (spinner) → "You're on stage", or "Having trouble connecting" + Retry.
     const connecting = self.stage === 'connecting' || startingMic;
@@ -711,15 +909,17 @@ function showCall(s: CallSetup) {
     mute.hidden = !speaking;
     camera.hidden = !speaking;
     local.root.hidden = !(speaking || self.approved || connecting);
+    renderMute();
     // Our own tile: approved → "Tap Start speaking", then Connecting… (spinner), then on stage.
     const localState = isHost ? 'connected' : connecting ? 'connecting' : self.stage === 'trouble' ? 'failed' : speaking ? 'connected' : 'invited';
     local.root.dataset.state = localState;
+    local.root.dataset.role = self.role;
     local.stateEl.textContent =
       localState === 'connecting' ? t.connecting : localState === 'failed' ? t.stageTrouble : localState === 'invited' ? t.tapToGoOnStage : '';
     const mine = call.selfProfile({ name: s.name });
-    setTileName(local, `${mine.name} (${t.you}${speaking ? ' · ' + roleLabel(self.role) : ''})`, mine);
-    listenerCount.textContent = t.listening(self.listenerCount);
-    if (!isHost && self.handRaised) status.textContent = t.handRaised;
+    setTileName(local, mine.name, speaking ? [t.you, roleLabel(self.role)] : [t.you], mine);
+    if (!isHost) setListenerCount(self.listenerCount);
+    if (!isHost && self.handRaised) setStatus(t.handRaised);
     render(call.peerViews());
   }
   let approvedShown = false;
@@ -747,7 +947,7 @@ function showCall(s: CallSetup) {
         remote.set(pk, tile);
         tiles.append(tile.root);
       }
-      setTileName(tile, `${p.profile.name}${p.role === 'host' ? ` (${t.host})` : ''}`, p.profile);
+      setTileName(tile, p.profile.name, p.role === 'host' ? [t.host] : [], p.profile);
       tile.root.dataset.role = p.role;
       tile.root.dataset.stage = p.stage ?? '';
       tile.remove.hidden = !(isHost && p.stage !== null);
@@ -781,7 +981,7 @@ function showCall(s: CallSetup) {
       }
       if (tile.meter && meshStream) tile.meter.refresh();
       const hasVideo = p.link === 'mesh' && p.hasVideo;
-      tile.video.hidden = !hasVideo;
+      setTileVideo(tile, hasVideo);
       if (hasVideo) tile.video.play().catch(() => {});
     }
     for (const [pk, tile] of remote) {
@@ -796,12 +996,13 @@ function showCall(s: CallSetup) {
       feedAudio.srcObject = feedStream;
       if (feedStream) feedAudio.play().catch(() => (tapListen.hidden = false));
     }
-    if (isHost) listenerCount.textContent = t.listening(peers.filter((p) => p.role === 'listener' && !p.placeholder).length);
+    if (isHost) setListenerCount(peers.filter((p) => p.role === 'listener' && !p.placeholder).length);
     renderAudience();
     const hostHere = isHost || peers.some((p) => p.role === 'host');
-    if (!isHost && !call.selfView().handRaised) status.textContent = hostHere ? '' : t.hostAway;
+    if (!isHost && !call.selfView().handRaised) setStatus(hostHere ? '' : t.hostAway);
     stageCount = stage.length + (me === 'listener' && !call.selfView().approved ? 0 : 1);
     renderBanners();
+    layoutStage();
   }
 
   function renderAudience() {
@@ -815,15 +1016,20 @@ function showCall(s: CallSetup) {
 
   function renderHands(hands: Hand[]) {
     handsList.replaceChildren();
-    if (hands.length === 0) handsList.append(el('li', { className: 'muted', textContent: t.noHands }));
+    setBadge(handsButton, hands.length);
+    setLabel(handsButton, t.handsCount(hands.length));
+    if (hands.length === 0) handsList.append(el('li', { className: 'body-medium muted', textContent: t.noHands }));
     for (const h of hands) {
-      const approve = el('button', { className: 'primary approve', textContent: t.approve });
-      const dismiss = el('button', { className: 'dismiss', textContent: t.dismiss });
-      approve.onclick = () => call.approve(h.pubkey);
+      const approve = el('button', { className: 'btn filled approve', type: 'button', textContent: t.approve });
+      const dismiss = el('button', { className: 'btn text dismiss', type: 'button', textContent: t.dismiss });
+      approve.onclick = () => {
+        call.approve(h.pubkey);
+        if (call.hostHands().length === 0) handsSheet.close();
+      };
       dismiss.onclick = () => call.dismissHand(h.pubkey);
-      const handName = el('span', { className: 'hand-name', textContent: `✋ ${h.profile.name}` });
+      const handName = el('span', { className: 'hand-name' }, icon('back_hand'), el('span', { className: 'ellipsis', textContent: h.profile.name }));
       if (h.profile.verified) handName.append(verifiedBadge(h.profile));
-      const li = el('li', {}, handName, approve, dismiss);
+      const li = el('li', {}, handName, el('span', { className: 'hand-actions' }, dismiss, approve));
       li.dataset.pubkey = h.pubkey;
       handsList.append(li);
     }
@@ -838,15 +1044,29 @@ function showCall(s: CallSetup) {
     li.dataset.from = m.from;
     li.dataset.role = m.role;
     if (m.mine) li.className = 'mine';
+    appendChatLine(li);
+  }
+
+  /** Adds a line to the log, mirrors it into the overlay (last 3) and counts it as unread while the sheet is closed. */
+  function appendChatLine(li: HTMLLIElement) {
     chatLog.append(li);
     while (chatLog.children.length > 200) chatLog.firstElementChild!.remove();
     chatLog.scrollTop = chatLog.scrollHeight;
+    const copy = li.cloneNode(true) as HTMLLIElement;
+    copy.removeAttribute('data-from');
+    chatOverlay.append(copy);
+    while (chatOverlay.children.length > 3) chatOverlay.firstElementChild!.remove();
+    if (!chatSheet.isOpen() && !li.classList.contains('mine')) {
+      unread++;
+      setBadge(chatButton, unread);
+      setLabel(chatButton, t.chatUnread(unread));
+    }
   }
 
   function renderChatName(who: HTMLElement, name: string, role: Role, verified?: Profile) {
     who.replaceChildren(name);
     if (verified) who.append(verifiedBadge(verified));
-    if (role !== 'listener') who.append(el('span', { className: 'badge', textContent: roleLabel(role) }));
+    if (role !== 'listener') who.append(el('span', { className: 'chip assist', textContent: roleLabel(role) }));
   }
 
   /** A proof checked after the lines were shown: add ✓ (and the account name) to that person's chat lines. */
@@ -858,9 +1078,7 @@ function showCall(s: CallSetup) {
   }
 
   function addSystemLine(text: string) {
-    chatLog.append(el('li', { className: 'system', textContent: text }));
-    while (chatLog.children.length > 200) chatLog.firstElementChild!.remove();
-    chatLog.scrollTop = chatLog.scrollHeight;
+    appendChatLine(el('li', { className: 'system', textContent: text }));
   }
 
   chatForm.onsubmit = (e) => {
@@ -868,9 +1086,10 @@ function showCall(s: CallSetup) {
     if (!chatInput.value.trim()) return;
     if (call.sendChat(chatInput.value)) {
       chatInput.value = '';
-      chatHint.textContent = t.chatNote;
+      chatHint.hidden = true;
     } else {
       chatHint.textContent = t.chatTooFast;
+      chatHint.hidden = false;
     }
   };
 
@@ -892,12 +1111,12 @@ function showCall(s: CallSetup) {
       localStream = await getMic();
       local.meter?.stop();
       local.meter = new SpeakingMeter(s.audioCtx, localStream);
-      muted = false;
-      mute.textContent = t.mute;
-      mute.classList.remove('on');
+      // Join the stage muted; the speaker taps the mic to talk.
+      muted = true;
       call.startSpeaking(localStream);
+      call.setMuted(true);
     } catch {
-      banners.append(el('div', { className: 'banner error', textContent: t.micError }));
+      showToast(t.micError, true);
     } finally {
       startingMic = false;
       renderSelf(call.selfView());
@@ -912,10 +1131,9 @@ function showCall(s: CallSetup) {
   function stopLocalMedia() {
     camTrack?.stop();
     camTrack = null;
-    local.video.hidden = true;
+    setTileVideo(local, false);
     local.video.srcObject = null;
-    camera.textContent = t.cameraOn;
-    camera.classList.remove('on');
+    renderCamera();
     if (!isHost && localStream) {
       for (const tr of localStream.getTracks()) tr.stop();
       localStream = null;
@@ -937,21 +1155,49 @@ function showCall(s: CallSetup) {
     if (isHost) call.setSpeaking(now);
   }, 100);
 
-  let muted = false;
-  mute.onclick = () => {
+  function renderMute() {
+    mute.dataset.muted = String(muted);
+    setIcon(mute, muted ? 'mic_off' : 'mic');
+    setLabel(mute, muted ? t.micOn : t.micOff);
+    mute.classList.toggle('muted', muted);
+    local.micBadge.hidden = !muted;
+  }
+  renderMute();
+  mute.onclick = async () => {
+    if (muted && isHost && !hostMicReady) {
+      mute.disabled = true;
+      try {
+        void s.audioCtx.resume();
+        const mic = (await getMic()).getAudioTracks()[0];
+        call.setMicTrack(mic);
+        local.meter?.refresh();
+        hostMicReady = true;
+      } catch {
+        showToast(t.micError, true);
+        return;
+      } finally {
+        mute.disabled = false;
+      }
+    }
     muted = !muted;
     call.setMuted(muted);
-    mute.textContent = muted ? t.unmute : t.mute;
-    mute.classList.toggle('on', muted);
+    renderMute();
   };
+  function renderCamera() {
+    const on = !!camTrack;
+    setIcon(camera, on ? 'videocam' : 'videocam_off');
+    setLabel(camera, on ? t.cameraOff : t.cameraOn);
+    camera.setAttribute('aria-pressed', String(on));
+    camera.classList.toggle('on', on);
+    layoutStage();
+  }
 
-  let camTrack: MediaStreamTrack | null = null;
   camera.onclick = async () => {
     if (camTrack) {
       call.setVideoTrack(null);
       camTrack.stop();
       camTrack = null;
-      local.video.hidden = true;
+      setTileVideo(local, false);
       local.video.srcObject = null;
     } else {
       try {
@@ -959,15 +1205,14 @@ function showCall(s: CallSetup) {
         camTrack = cam.getVideoTracks()[0];
         call.setVideoTrack(camTrack);
         local.video.srcObject = new MediaStream([camTrack]);
-        local.video.hidden = false;
+        setTileVideo(local, true);
         void local.video.play().catch(() => {});
       } catch {
-        banners.append(el('div', { className: 'banner error', textContent: t.cameraError }));
+        showToast(t.cameraError, true);
         return;
       }
     }
-    camera.textContent = camTrack ? t.cameraOff : t.cameraOn;
-    camera.classList.toggle('on', !!camTrack);
+    renderCamera();
   };
 
   function doLeave() {
@@ -984,13 +1229,19 @@ function showCall(s: CallSetup) {
     removeEventListener('pagehide', doLeave);
     history.replaceState(null, '', location.pathname + location.search);
     document.title = t.title;
+    app.className = 'start-view';
     app.replaceChildren(
-      el('h1', { textContent: t.title }),
-      el('p', { textContent: t.leftCall }),
-      Object.assign(el('button', { className: 'primary', textContent: t.backHome }), { onclick: () => showStart(null) }),
+      el('header', { className: 'top-bar' }, el('h1', { className: 'title-large', textContent: t.title })),
+      el(
+        'div',
+        { className: 'start-body' },
+        el('p', { className: 'body-medium', textContent: t.leftCall }),
+        Object.assign(el('button', { className: 'btn filled wide', type: 'button', textContent: t.backHome }), { onclick: () => showStart(null) }),
+      ),
     );
   };
   addEventListener('pagehide', doLeave);
+  renderSelf(call.selfView());
 }
 
 function route() {
@@ -1008,7 +1259,7 @@ addEventListener('hashchange', () => {
 
 if (isOAuthCallback()) {
   // Back from the Bluesky login page: finish the login, put the room link back, then show the start screen.
-  app.replaceChildren(el('h1', { textContent: t.title }), el('p', { className: 'muted', textContent: t.connecting }));
+  app.replaceChildren(el('h1', { className: 'title-large', textContent: t.title }), el('p', { className: 'body-medium muted', textContent: t.connecting }));
   finishBlueskyLogin()
     .catch((e) => console.warn('bluesky login', e))
     .finally(route);

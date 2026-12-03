@@ -2,6 +2,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { SIGNAL_KIND, deriveRoomKeys, encryptSignal, parseRoomFragment } from '../../src/room';
 import { startTestRelay, type TestRelay } from './relay';
+import { approveHand, sendChat } from './ui';
 
 let relay: TestRelay;
 
@@ -123,10 +124,10 @@ test('broadcast: host + 1 speaker + 3 listeners, raise hand, chat, forged approv
 
   // Sam raises a hand; the host approves.
   await sam.click('#hand');
-  await expect(sam.locator('#hand')).toHaveText(/✋/);
+  await expect(sam.locator('#hand')).toHaveAttribute('aria-pressed', 'true');
   const hand = host.locator('#hands li', { hasText: 'Sam' });
-  await expect(hand).toBeVisible({ timeout: 15_000 });
-  await hand.locator('.approve').click();
+  await expect(hand).toHaveCount(1, { timeout: 15_000 });
+  await approveHand(host, hand);
   await expect(sam.locator('#toast')).toBeVisible({ timeout: 15_000 });
   await expect(sam.locator('#start-speaking')).toBeVisible();
   await sam.click('#start-speaking');
@@ -162,8 +163,7 @@ test('broadcast: host + 1 speaker + 3 listeners, raise hand, chat, forged approv
 
   // A chat message from a listener appears for everyone, as text only.
   const text = 'hello <b>all</b>';
-  await l2.fill('#chat-input', text);
-  await l2.click('#chat-send');
+  await sendChat(l2, text);
   for (const p of [host, sam, l1, l2, l3]) {
     await expect(p.locator('#chat-log li', { hasText: text })).toHaveCount(1, { timeout: 15_000 });
   }
@@ -191,7 +191,7 @@ test('a listener with no direct path to the host sees "Couldn\'t connect"', asyn
   });
   await blocked.click('#go');
   const banner = /Couldn't connect to Dave \(no direct path\)|さんとつながりませんでした/;
-  await expect(blocked.locator('.banner.error')).toHaveText(banner, { timeout: 60_000 });
+  await expect(blocked.locator('.notice.error')).toHaveText(banner, { timeout: 60_000 });
   await expect(blocked.locator('.tile[data-state="failed"] .retry')).toBeVisible();
 });
 
@@ -214,7 +214,9 @@ test('anonymous room: the host sees only a count until a listener chats', async 
     // The mode is shown before joining.
     await expect(p.locator('#mode-info')).toHaveAttribute('data-mode', 'anonymous');
     await expect(p.locator('#mode-note')).toHaveText(/Nobody sees your name|コメントや挙手をするまで/);
+    await p.click('#info-button');
     await expect(p.locator('#ip-note')).toBeVisible();
+    await p.click('#info-sheet-close');
     await p.click('#go');
     pages.push(p);
   }
@@ -226,14 +228,13 @@ test('anonymous room: the host sees only a count until a listener chats', async 
   await expect(pages[0].locator('#mode-info')).toHaveAttribute('data-mode', 'anonymous');
 
   // Cy chats: from now on the host (and the chat) knows Cy's name; the others stay anonymous.
-  await pages[1].fill('#chat-input', 'hi from Cy');
-  await pages[1].click('#chat-send');
+  await sendChat(pages[1], 'hi from Cy');
   await expect(host.locator('#chat-log li', { hasText: 'hi from Cy' })).toContainText('Cy', { timeout: 15_000 });
   await expect.poll(hostKnows, { timeout: 15_000 }).toEqual(['Cy']);
   await expect(host.locator('#audience')).toHaveText(/Cy.*2 anonymous listeners|Cy.*匿名のリスナー 2 人/);
   // Di raises a hand: the host sees the name in the hands list.
   await pages[2].click('#hand');
-  await expect(host.locator('#hands li', { hasText: 'Di' })).toBeVisible({ timeout: 15_000 });
+  await expect(host.locator('#hands li', { hasText: 'Di' })).toHaveCount(1, { timeout: 15_000 });
   await expect.poll(hostKnows, { timeout: 15_000 }).toEqual(expect.arrayContaining(['Cy', 'Di']));
   await expect(host.locator('#audience')).toHaveText(/1 anonymous listener\b|匿名のリスナー 1 人/);
   await expect(host.locator('body')).not.toContainText('Bo');
@@ -247,12 +248,12 @@ test('named/everyone room: listeners see who is listening and "X joined"', async
   await fay.click('#go');
   await expect.poll(() => links(fay), { timeout: 30_000 }).toEqual({ Eve: 'feed:connected' });
   await expect(fay.locator('#audience')).toContainText('Fay', { timeout: 15_000 });
-  await expect(host.locator('#chat-log li.system', { hasText: 'Fay' })).toBeVisible({ timeout: 15_000 });
+  await expect(host.locator('#chat-log li.system', { hasText: 'Fay' })).toHaveCount(1, { timeout: 15_000 });
 
   const gus = await openPage(browser, 'Gus', invite);
   await gus.click('#go');
   // Fay was already in: she gets "Gus joined" and sees both names; Gus sees Fay.
-  await expect(fay.locator('#chat-log li.system', { hasText: 'Gus' })).toBeVisible({ timeout: 20_000 });
+  await expect(fay.locator('#chat-log li.system', { hasText: 'Gus' })).toHaveCount(1, { timeout: 20_000 });
   await expect(fay.locator('#audience')).toContainText('Gus');
   await expect(gus.locator('#audience')).toContainText('Fay', { timeout: 20_000 });
   await expect(gus.locator('#mode-info')).toHaveAttribute('data-mode', 'named-everyone');
@@ -264,7 +265,7 @@ test('Start speaking shows "Connecting…" with a spinner, then "on stage"', asy
   await ivy.click('#go');
   await expect.poll(() => links(ivy), { timeout: 30_000 }).toEqual({ Hal: 'feed:connected' });
   await ivy.click('#hand');
-  await host.locator('#hands li', { hasText: 'Ivy' }).locator('.approve').click({ timeout: 15_000 });
+  await approveHand(host, 'Ivy');
   await expect(ivy.locator('#start-speaking')).toBeVisible({ timeout: 15_000 });
   // Slow down Ivy's new connections a little so the connecting state is visible.
   await ivy.evaluate(() => {
@@ -299,8 +300,8 @@ test('approve puts the person on stage at once: invited → Connecting… → li
   await expect.poll(() => selfOf(max).then((x) => x.listenerCount), { timeout: 15_000 }).toBe(2);
   await jo.click('#hand');
   const joPk = await pubkeyOf(jo);
-  await expect(host.locator('#hands li', { hasText: 'Jo' })).toBeVisible({ timeout: 15_000 });
-  await host.locator('#hands li', { hasText: 'Jo' }).locator('.approve').click();
+  await expect(host.locator('#hands li', { hasText: 'Jo' })).toHaveCount(1, { timeout: 15_000 });
+  await approveHand(host, 'Jo');
 
   // Right after the approve: the host and Max both see Jo's tile as invited.
   const hostTile = host.locator(`.tile[data-pubkey="${joPk}"]`);
@@ -343,7 +344,7 @@ test('approve puts the person on stage at once: invited → Connecting… → li
 test('room name: in the link, shown before joining and as the title; the host hello wins over an edited link', async ({ browser }) => {
   const host = await openPage(browser, 'Ren');
   // No name: the default title.
-  await expect(host.locator('#room-title')).toHaveText(/^(getupcha|ゲラっちゃ)$/);
+  await expect(host.locator('#room-title')).toHaveText(/^(GetupCha!|ゲラっちゃ！)$/);
   await host.fill('#room-name', '金曜夜 <b>talk</b>');
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();
@@ -368,5 +369,5 @@ test('room name: in the link, shown before joining and as the title; the host he
 
   // Old links without a name: the default title.
   const old = await openPage(browser, 'Uma', invite.replace(/\.m=n-h\.n=.*$/, ''));
-  await expect(old.locator('#room-title')).toHaveText(/^(getupcha|ゲラっちゃ)$/);
+  await expect(old.locator('#room-title')).toHaveText(/^(GetupCha!|ゲラっちゃ！)$/);
 });

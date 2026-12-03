@@ -1,4 +1,4 @@
-# getupcha design (v2: audio broadcast)
+# GetupCha!（ゲラっちゃ！） design (v2: audio broadcast)
 
 Browser-to-browser group voice calls (camera optional). No servers of our own:
 static files on GitHub Pages, signalling over public Nostr relays, media over
@@ -352,11 +352,43 @@ reveals the **viewer's** IP address to the image host.
 ## Media
 
 - `getUserMedia({audio: {echoCancellation, noiseSuppression, autoGainControl}})`
-  — at start for the host; for a listener only when it taps **Start
-  speaking** after approval.
+  — for the host at its **first unmute** (the room starts muted on a
+  disabled, silent WebAudio track, so the links and the listener mix exist
+  from the start; `Call.setMicTrack` then swaps the real mic into the mesh
+  senders with `replaceTrack` and into the mix); for a listener when it taps
+  **Start speaking** after approval. Everyone joins the stage **muted**
+  (`setMuted(true)`, track disabled) and taps the mic to talk.
 - Camera toggle adds/removes a video track on every mesh link (renegotiates).
 - Per-peer tile: name, speaking indicator (WebAudio analyser level), connection
   state, video when present. Buttons: mute, camera, copy link, leave.
+
+## UI layout (v3.1, mobile first, Material 3)
+
+- Plain CSS tokens for the M3 dark color roles, the 8dp grid, the type scale
+  and shapes (`src/style.css`); no component library. Buttons: filled for the
+  primary action, tonal/text for secondary, 48dp icon buttons with a state
+  layer and a focus ring; `prefers-reduced-motion` turns motion off; safe-area
+  insets on the bars.
+- Icons: Material Symbols (Apache 2.0) as inline SVG paths
+  (`src/icon-paths.ts`, `src/icons.ts`), no font or network request. Every
+  icon button has `aria-label` + `title` from i18n.
+- The room is one screen (no page scroll at 390×844): a top bar (room name,
+  listener count, mode icon, hands with a count (host), share (host), ⓘ),
+  the stage, and a bottom bar (chat, hand / Start speaking, camera, mic,
+  leave). Long texts (share hint, mode sentence, IP note, chat note, logged-in
+  line, audience, upload, relays) live in the **Info** bottom sheet; chat and
+  raised hands are bottom sheets too (drag handle, scrim, Esc). The last 3
+  chat lines float over the stage; the chat icon shows an unread count.
+  Errors are snackbars; persistent warnings are one-line chips.
+- Stage member: the round avatar (speaking ring, status dot, muted badge),
+  then below it the name (one line), role chips and ✓ + handle, then the
+  connection state. Nothing covers the avatar. A solo member is large and
+  centred. Video tiles show the video first (the self view mirrored), with
+  the label at the bottom edge over a scrim; a solo video fills the stage,
+  with 2+ members videos take two columns and the others shrink to circles.
+  Tapping a video toggles an in-page full screen.
+- The join screen: name, Guest/Account, mode, Join without scrolling; the
+  relays are behind the settings icon, the long notes behind ⓘ.
 - iOS Safari: `playsinline`, audio started from the Join tap; if autoplay is
   still blocked, a **Tap to listen** button appears.
 - Host stats (every 5 s, `getStats` on the feed links): upload = sum of
@@ -475,6 +507,6 @@ modes, speaker "connecting" feedback.
 - `src/identity.ts` – identity proofs and their verification;
   `src/login.ts` – Nostr (NIP-07/NIP-46) and Bluesky (OAuth) logins.
 - `public/client-metadata.json` – the Bluesky OAuth client metadata.
-- `src/ui.ts`, `src/i18n.ts`, `src/main.ts` – UI.
+- `src/main.ts`, `src/i18n.ts`, `src/icons.ts` + `src/icon-paths.ts` (Material Symbols), `src/style.css` – UI.
 - `test/unit/*` (vitest), `test/e2e/*` (Playwright + in-process relay in
   `test/e2e/relay.ts`, which demands NIP-42 AUTH like `n.kojira.io`).
