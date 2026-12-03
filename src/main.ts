@@ -189,9 +189,12 @@ function backgroundPicker(current: () => BgImage | null, onPick: (img: BgImage |
   const fit = full ? segmented('bg-fit', t.bgFit, BG_FITS, (v) => FIT_LABELS[v], (v) => setView({ fit: v })) : null;
   const pos = full ? segmented('bg-pos', t.bgPos, BG_POSITIONS, (v) => [null, POS_LABELS[v]], (v) => setView({ pos: v })) : null;
   const scrim = full ? segmented('bg-scrim', t.bgScrim, BG_SCRIMS, (v) => [null, SCRIM_LABELS[v]], (v) => setView({ scrim: v })) : null;
+  // Compact row: the note (everyone sees it) appears once an image is picked, so the create screen still fits a phone.
+  const note = el('p', { className: 'body-small muted', id: 'bg-note', textContent: t.roomBackgroundNote });
   let url: string | null = null;
   const sync = () => {
     const img = current();
+    if (!full) note.hidden = preview.hidden = !img;
     if (img) view = { fit: img.announce.fit, pos: img.announce.pos, scrim: img.announce.scrim };
     if (url) URL.revokeObjectURL(url);
     url = img ? bgUrl(img) : null;
@@ -241,8 +244,8 @@ function backgroundPicker(current: () => BgImage | null, onPick: (img: BgImage |
         'section',
         { className: 'bg-picker compact', id: 'bg-picker' },
         el('h2', { className: 'field-label', textContent: t.roomBackground }),
-        el('div', { className: 'bg-row' }, preview, el('div', { className: 'bg-actions' }, choose, remove)),
-        el('p', { className: 'body-small muted', textContent: t.roomBackgroundNote }),
+        el('div', { className: 'bg-row' }, preview, choose, remove),
+        note,
         input,
       );
   return { root, sync };

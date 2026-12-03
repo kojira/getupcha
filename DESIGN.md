@@ -82,7 +82,9 @@ names that do not decode show the default title.
 ## Room background (v5, fit and scrim v7)
 
 The **host** may pick an image as the room background: on the create screen
-(a visible 「背景画像」/"Background" row: thumbnail, Choose, Remove) or during
+(a visible 「背景画像」/"Background" row: Choose; once picked, a thumbnail,
+Remove and the "everyone sees it" note — compact so the screen still fits a
+phone) or during
 the broadcast (an image icon button in the host's controls opens the 「背景」
 bottom sheet: thumbnail, Choose, Remove, fit, focal point, scrim strength;
 every change shows behind the sheet at once and goes out in the next hello).

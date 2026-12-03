@@ -451,6 +451,8 @@ button.pulse { animation: pulse 1.4s ease-in-out infinite; box-shadow: 0 0 0 0 v
 .bg-picker.compact { margin-top: var(--sp-3); }
 .bg-picker .field-label { margin: 0 0 var(--sp-1); font-size: 0.75rem; line-height: 1rem; font-weight: 500; letter-spacing: 0.03em; color: var(--md-on-surface-variant); }
 .bg-picker.compact p { margin-top: var(--sp-1); }
+.bg-picker.compact .bg-preview { width: 56px; height: 56px; }
+.bg-picker.compact .bg-row { flex-wrap: wrap; gap: var(--sp-2); }
 .bg-picker.full { display: flex; flex-direction: column; gap: var(--sp-3); }
 .bg-row { display: flex; align-items: center; gap: var(--sp-3); }
 .bg-actions { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); min-width: 0; }
