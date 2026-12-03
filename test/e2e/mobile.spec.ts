@@ -43,7 +43,7 @@ async function expectIconButtonsLabelled(page: Page) {
 
 test('phone: the join screen fits one screen with the main choices', async ({ browser }) => {
   const host = await openPhone(browser, 'Pia');
-  for (const id of ['#name', '#join-guest', '#mode-picker', '#go']) await expect(host.locator(id)).toBeInViewport({ ratio: 1 });
+  for (const id of ['#name', '#join-guest', '#mode-picker', '#bg-open', '#go']) await expect(host.locator(id)).toBeInViewport({ ratio: 1 });
   expect(await noVerticalScroll(host)).toBe(true);
   await expectIconButtonsLabelled(host);
 });

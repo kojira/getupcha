@@ -5,6 +5,7 @@ import {
   MAX_BG_BYTES,
   bgImageFromBytes,
   bgKey,
+  DEFAULT_BG_VIEW,
   bgStyle,
   chunkBytes,
   edgeColour,
@@ -12,6 +13,7 @@ import {
   parseBgAnnounce,
   parseBgControl,
   sha256Hex,
+  withBgView,
 } from '../../src/background';
 import { parseSignal } from '../../src/signal';
 
@@ -92,7 +94,7 @@ describe('background chunks', () => {
 describe('background announce', () => {
   // An announce from a host before fit/pos/scrim/fill existed.
   const good = { hash: 'c'.repeat(64), size: 1234, mime: 'image/webp', w: 1280, h: 720 };
-  const goodParsed = { ...good, fit: 'cover', pos: 'center', scrim: 'medium' };
+  const goodParsed = { ...good, fit: 'cover', pos: 'center', scrim: 'medium', tile: 'medium' };
 
   it('parses a valid announce and null (no background)', () => {
     expect(parseBgAnnounce(good)).toEqual(goodParsed);
@@ -100,21 +102,22 @@ describe('background announce', () => {
   });
 
   it('parses fit, focal point, scrim and letterbox fill', () => {
-    const full = { ...good, fit: 'contain', pos: 'top', scrim: 'light', fill: '#a0b1c2' };
+    const full = { ...good, fit: 'contain', pos: 'top', scrim: 'light', tile: 'large', fill: '#a0b1c2' };
     expect(parseBgAnnounce(full)).toEqual(full);
     for (const fit of ['cover', 'contain', 'stretch', 'tile']) expect(parseBgAnnounce({ ...good, fit })!.fit).toBe(fit);
     for (const pos of ['top', 'center', 'bottom']) expect(parseBgAnnounce({ ...good, pos })!.pos).toBe(pos);
     for (const scrim of ['light', 'medium', 'strong']) expect(parseBgAnnounce({ ...good, scrim })!.scrim).toBe(scrim);
+    for (const tile of ['small', 'medium', 'large']) expect(parseBgAnnounce({ ...good, tile })!.tile).toBe(tile);
   });
 
-  it('back-compat: a missing fit/pos/scrim means cover / center / medium, and no fill', () => {
+  it('back-compat: a missing fit/pos/scrim/tile means cover / center / medium / medium, and no fill', () => {
     const a = parseBgAnnounce(good)!;
-    expect([a.fit, a.pos, a.scrim]).toEqual(['cover', 'center', 'medium']);
+    expect([a.fit, a.pos, a.scrim, a.tile]).toEqual(['cover', 'center', 'medium', 'medium']);
     expect('fill' in a).toBe(false);
   });
 
   it('invalid view values are ignored (defaults), the image is kept', () => {
-    const a = parseBgAnnounce({ ...good, fit: 'zoom', pos: 42, scrim: 'none', fill: 'red' })!;
+    const a = parseBgAnnounce({ ...good, fit: 'zoom', pos: 42, scrim: 'none', tile: 'huge', fill: 'red' })!;
     expect(a).toEqual(goodParsed);
     expect(parseBgAnnounce({ ...good, fill: '#ABCDEF' })!.fill).toBeUndefined(); // lowercase hex only
     expect(parseBgAnnounce({ ...good, fill: '#abc' })!.fill).toBeUndefined();
@@ -123,7 +126,7 @@ describe('background announce', () => {
   });
 
   it('parseSignal keeps fit/pos/scrim/fill on the host hello', () => {
-    const bg = { ...good, fit: 'tile', pos: 'bottom', scrim: 'strong', fill: '#000000' };
+    const bg = { ...good, fit: 'tile', pos: 'bottom', scrim: 'strong', tile: 'small', fill: '#000000' };
     expect(parseSignal(JSON.stringify({ v: 1, type: 'hello', from: HOST, ts: Date.now(), role: 'host', bg }), HOST)!.bg).toEqual(bg);
     const odd = parseSignal(JSON.stringify({ v: 1, type: 'hello', from: HOST, ts: Date.now(), role: 'host', bg: { ...good, fit: 'x' } }), HOST)!;
     expect(odd.bg).toEqual(goodParsed);
@@ -133,6 +136,7 @@ describe('background announce', () => {
     const a = parseBgAnnounce(good)!;
     const b = { ...a, fit: 'tile' as const };
     expect(bgKey(a)).not.toBe(bgKey(b));
+    expect(bgKey(b)).not.toBe(bgKey({ ...b, tile: 'large' }));
     expect(bgKey(a)).toBe(bgKey(parseBgAnnounce(good)));
     expect(bgKey(null)).toBeNull();
   });
@@ -184,10 +188,15 @@ describe('background announce', () => {
 
 describe('background view', () => {
   it('maps each fit to CSS that every participant applies the same way', () => {
-    expect(bgStyle({ fit: 'cover', pos: 'top', scrim: 'medium' })).toMatchObject({ backgroundSize: 'cover', backgroundPosition: 'center top', backgroundRepeat: 'no-repeat' });
-    expect(bgStyle({ fit: 'contain', pos: 'center', scrim: 'light', fill: '#112233' })).toMatchObject({ backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundColor: '#112233' });
-    expect(bgStyle({ fit: 'stretch', pos: 'center', scrim: 'light' })).toMatchObject({ backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat' });
-    expect(bgStyle({ fit: 'tile', pos: 'center', scrim: 'light' })).toMatchObject({ backgroundSize: '33.333vw auto', backgroundRepeat: 'repeat' });
+    const v = { ...DEFAULT_BG_VIEW };
+    expect(bgStyle({ ...v, fit: 'cover', pos: 'top' })).toMatchObject({ backgroundSize: 'cover', backgroundPosition: 'center top', backgroundRepeat: 'no-repeat' });
+    expect(bgStyle({ ...v, fit: 'contain', fill: '#112233' })).toMatchObject({ backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundColor: '#112233' });
+    expect(bgStyle({ ...v, fit: 'stretch' })).toMatchObject({ backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat' });
+    expect(bgStyle({ ...v, fit: 'tile' })).toMatchObject({ backgroundSize: '33.333vw auto', backgroundRepeat: 'repeat' });
+    expect(bgStyle({ ...v, fit: 'tile', tile: 'small' }).backgroundSize).toBe('20vw auto');
+    expect(bgStyle({ ...v, fit: 'tile', tile: 'large' }).backgroundSize).toBe('50vw auto');
+    // A preview frame: the same share of its own width.
+    expect(bgStyle({ ...v, fit: 'tile' }, '%').backgroundSize).toBe('33.333% auto');
   });
 
   it('edge colour: the average of the outermost pixels, ignoring the inside', () => {
@@ -204,8 +213,21 @@ describe('background view', () => {
   });
 
   it('bgImageFromBytes carries the view and the fill', async () => {
-    const { announce } = await bgImageFromBytes(bytes(100), 'image/webp', 10, 10, '#010203', { fit: 'contain', pos: 'center', scrim: 'light' });
+    const { announce } = await bgImageFromBytes(bytes(100), 'image/webp', 10, 10, '#010203', { fit: 'contain', pos: 'center', scrim: 'light', tile: 'small' });
     expect(parseBgAnnounce(announce)).toEqual(announce);
     expect(announce.fill).toBe('#010203');
+  });
+});
+
+describe('background crop vs view', () => {
+  it('a view change (fit, focus, scrim, tile) keeps the hash and the bytes; other bytes (a new crop) change it', async () => {
+    const img = await bgImageFromBytes(bytes(5000, 1), 'image/webp', 100, 100, '#000000');
+    const tiled = withBgView(img, { fit: 'tile', tile: 'large', scrim: 'strong', pos: 'top' });
+    expect(tiled.announce.hash).toBe(img.announce.hash);
+    expect(tiled.bytes).toBe(img.bytes);
+    expect(bgKey(tiled.announce)).not.toBe(bgKey(img.announce));
+    const recropped = await bgImageFromBytes(bytes(4000, 2), 'image/webp', 50, 50, '#000000', { fit: 'tile', pos: 'top', scrim: 'strong', tile: 'large' });
+    expect(recropped.announce.hash).not.toBe(img.announce.hash);
+    expect(recropped.announce.fit).toBe('tile');
   });
 });

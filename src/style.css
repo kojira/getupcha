@@ -447,22 +447,69 @@ button.pulse { animation: pulse 1.4s ease-in-out infinite; box-shadow: 0 0 0 0 v
   .room-bg::after, .room-bg[data-scrim]::after { background: var(--md-surface); opacity: 0.9; }
   #app.has-bg .chat { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--md-surface); }
 }
+.bg-picker { display: flex; flex-direction: column; gap: var(--sp-3); }
 .bg-picker p { margin: 0; }
-.bg-picker.compact { margin-top: var(--sp-3); }
-.bg-picker .field-label { margin: 0 0 var(--sp-1); font-size: 0.75rem; line-height: 1rem; font-weight: 500; letter-spacing: 0.03em; color: var(--md-on-surface-variant); }
-.bg-picker.compact p { margin-top: var(--sp-1); }
-.bg-picker.compact .bg-preview { width: 56px; height: 56px; }
-.bg-picker.compact .bg-row { flex-wrap: wrap; gap: var(--sp-2); }
-.bg-picker.full { display: flex; flex-direction: column; gap: var(--sp-3); }
+.field-label { margin: 0 0 var(--sp-1); font-size: 0.75rem; line-height: 1rem; font-weight: 500; letter-spacing: 0.03em; color: var(--md-on-surface-variant); }
+/* create screen: a compact row (thumbnail + one button) that opens the background sheet */
+.bg-start-row { margin-top: var(--sp-3); }
+.bg-start-row .bg-row { gap: var(--sp-2); }
+.bg-start-row .bg-preview { width: 40px; height: 40px; }
 .bg-row { display: flex; align-items: center; gap: var(--sp-3); }
-.bg-actions { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); min-width: 0; }
+.bg-picker .bg-row { align-items: flex-start; }
+.bg-actions { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); min-width: 0; }
 .bg-preview {
   flex: none; width: 88px; height: 88px; border-radius: var(--shape-md); border: 1px solid var(--md-outline-variant);
   background: center / contain no-repeat var(--md-surface-container-highest);
 }
 .bg-preview.empty { background-image: none; display: flex; align-items: center; justify-content: center; }
-.bg-picker.full .bg-preview { width: 112px; height: 112px; }
 .sheet-body .bg-picker .btn { align-self: auto; }
+/* the room look before the broadcast: a small phone-shaped frame with the background, its scrim, a fake stage and chat */
+.bg-look {
+  position: relative; isolation: isolate; flex: none; width: 128px; aspect-ratio: 390 / 844; overflow: hidden;
+  border-radius: var(--shape-lg); border: 1px solid var(--md-outline-variant); background: var(--md-surface);
+  display: flex; flex-direction: column; justify-content: space-between;
+}
+.bg-look .room-bg { position: absolute; }
+.bg-look-stage { display: flex; justify-content: center; gap: 6px; padding: 28px 8px 0; }
+.bg-look-avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--md-secondary-container); border: 2px solid var(--md-surface); }
+.bg-look-avatar.host { background: var(--md-primary-container); }
+.bg-look-chat { display: flex; flex-direction: column; gap: 5px; padding: 10px 8px 22px; border-top: 1px solid var(--md-outline-variant); background: var(--md-surface); }
+.bg-look.has-bg .bg-look-chat { background: var(--room-bg-chat); border-top-color: transparent; border-radius: 10px 10px 0 0; }
+.bg-look-line { height: 6px; width: 85%; border-radius: 3px; background: var(--md-on-surface-variant); opacity: 0.5; }
+.bg-look-line.short { width: 55%; }
+.segmented.grid .segments { display: grid; grid-template-columns: 1fr 1fr; }
+.segmented.grid .segment { border-left: 0; }
+.segmented.grid .segment:nth-child(even) { border-left: 1px solid var(--md-outline); }
+.segmented.grid .segment:nth-child(n + 3) { border-top: 1px solid var(--md-outline); }
+/* crop editor (full-screen dialog over everything) */
+.crop-dialog {
+  position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; gap: var(--sp-2); outline: none;
+  background: var(--md-surface); color: var(--md-on-surface);
+  padding: var(--safe-t) calc(var(--sp-4) + var(--safe-r)) calc(var(--sp-4) + var(--safe-b)) calc(var(--sp-4) + var(--safe-l));
+}
+.crop-header { display: flex; align-items: center; gap: var(--sp-2); min-height: 64px; margin: 0 calc(-1 * var(--sp-2)); }
+.crop-title { flex: 1; margin: 0; font-size: 1.375rem; line-height: 1.75rem; font-weight: 400; }
+.crop-hint { margin: 0; }
+.crop-area { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+.crop-frame { position: relative; line-height: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
+.crop-image { display: block; max-width: 100%; max-height: calc(100dvh - 300px); width: auto; height: auto; pointer-events: none; }
+.crop-shade { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.crop-hole { position: absolute; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55); }
+.crop-box { position: absolute; box-sizing: border-box; border: 2px solid #fff; outline: 1px solid rgba(0, 0, 0, 0.5); cursor: move; touch-action: none; }
+.crop-box:focus-visible { outline: 3px solid var(--md-primary); }
+/* corner handles: 12px marks inside 32px hit areas */
+.crop-handle { position: absolute; width: 32px; height: 32px; touch-action: none; }
+.crop-handle::after { content: ''; position: absolute; width: 14px; height: 14px; border: 0 solid #fff; filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.8)); }
+.crop-handle.nw { left: -16px; top: -16px; cursor: nwse-resize; }
+.crop-handle.ne { right: -16px; top: -16px; cursor: nesw-resize; }
+.crop-handle.sw { left: -16px; bottom: -16px; cursor: nesw-resize; }
+.crop-handle.se { right: -16px; bottom: -16px; cursor: nwse-resize; }
+.crop-handle.nw::after { left: 13px; top: 13px; border-left-width: 4px; border-top-width: 4px; }
+.crop-handle.ne::after { right: 13px; top: 13px; border-right-width: 4px; border-top-width: 4px; }
+.crop-handle.sw::after { left: 13px; bottom: 13px; border-left-width: 4px; border-bottom-width: 4px; }
+.crop-handle.se::after { right: 13px; bottom: 13px; border-right-width: 4px; border-bottom-width: 4px; }
+.crop-tools { display: flex; flex-direction: column; gap: var(--sp-2); }
+.crop-tools .btn { align-self: flex-start; }
 /* M3 segmented button (single select) */
 .segmented { margin: 0; }
 .segmented[disabled] { opacity: 0.38; }

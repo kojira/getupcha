@@ -33,16 +33,35 @@ import {
   BG_FITS,
   BG_POSITIONS,
   BG_SCRIMS,
+  BG_TILES,
   DEFAULT_BG_VIEW,
   bgStyle,
   encodeBackground,
+  loadBgSource,
   withBgView,
   type BgFit,
   type BgImage,
   type BgPos,
   type BgScrim,
+  type BgSource,
+  type BgTile,
   type BgView,
 } from './background';
+import {
+  CROP_ASPECTS,
+  CROP_CORNERS,
+  aspectCrop,
+  clampCrop,
+  cropAspectRatio,
+  fullCrop,
+  moveCrop,
+  resizeCrop,
+  roundCrop,
+  sameCrop,
+  type CropAspect,
+  type CropCorner,
+  type CropRect,
+} from './crop';
 import { logoButton } from './logo';
 
 // localStorage keys keep the first project name so saved names/settings survive the rename.
@@ -138,13 +157,17 @@ function bgUrl(img: BgImage): string {
 }
 
 const FIT_LABELS: Record<BgFit, [IconName, string]> = {
-  cover: ['crop', t.fitCover],
   contain: ['fit_screen', t.fitContain],
+  cover: ['fullscreen', t.fitCover],
   stretch: ['open_in_full', t.fitStretch],
   tile: ['grid_view', t.fitTile],
 };
+/** Fit choices in the sheet: the two that keep the ratio first. */
+const FIT_ORDER: readonly BgFit[] = ['contain', 'cover', 'stretch', 'tile'];
 const POS_LABELS: Record<BgPos, string> = { top: t.posTop, center: t.posCenter, bottom: t.posBottom };
 const SCRIM_LABELS: Record<BgScrim, string> = { light: t.scrimLight, medium: t.scrimMedium, strong: t.scrimStrong };
+const TILE_LABELS: Record<BgTile, string> = { small: t.tileSmall, medium: t.tileMedium, large: t.tileLarge };
+const ASPECT_LABELS: Record<CropAspect, string> = { free: t.aspectFree, screen: t.aspectScreen, '1:1': '1:1', '16:9': '16:9', '9:16': '9:16' };
 
 /** An M3 segmented button (single select) built from radio inputs: `name` is the group, ids are `${name}-${value}`. */
 function segmented<T extends string>(name: string, legend: string, values: readonly T[], label: (v: T) => [IconName | null, string], onChange: (v: T) => void) {
@@ -166,97 +189,134 @@ function segmented<T extends string>(name: string, legend: string, values: reado
 }
 
 /**
- * Host: pick, preview and remove the room background. The file is re-encoded
- * here (scaled, never cropped, metadata dropped) before anything is sent;
- * `onPick` gets the result (null = removed). `full` adds the fit, focal point
- * and scrim choices (the room's background sheet); without it, it is the
- * compact row on the create screen.
+ * Host only, in memory: the picked original (never sent; kept so the host can
+ * crop again without picking again), the last crop and aspect preset, and the
+ * encoded (cropped) image that everyone gets.
  */
-function backgroundPicker(current: () => BgImage | null, onPick: (img: BgImage | null) => void, onError: (msg: string) => void, full: boolean): { root: HTMLElement; sync(): void } {
-  const input = el('input', { type: 'file', accept: 'image/*', id: 'bg-file', hidden: true });
-  const preview = el('div', { className: 'bg-preview', id: 'bg-preview' });
-  preview.setAttribute('role', 'img');
-  const choose = el('button', { className: 'btn tonal', id: 'bg-choose', type: 'button' }, icon('image'), t.chooseBackground);
-  const remove = el('button', { className: 'btn text', id: 'bg-remove', type: 'button' }, icon('hide_image'), t.removeBackground);
-  /** what the next picked image starts with: the current one's view, else the defaults */
-  let view: BgView = { ...DEFAULT_BG_VIEW };
-  const setView = (v: Partial<BgView>) => {
-    view = { ...view, ...v };
-    const img = current();
-    if (img) onPick(withBgView(img, view));
-    sync();
-  };
-  const fit = full ? segmented('bg-fit', t.bgFit, BG_FITS, (v) => FIT_LABELS[v], (v) => setView({ fit: v })) : null;
-  const pos = full ? segmented('bg-pos', t.bgPos, BG_POSITIONS, (v) => [null, POS_LABELS[v]], (v) => setView({ pos: v })) : null;
-  const scrim = full ? segmented('bg-scrim', t.bgScrim, BG_SCRIMS, (v) => [null, SCRIM_LABELS[v]], (v) => setView({ scrim: v })) : null;
-  // Compact row: the note (everyone sees it) appears once an image is picked, so the create screen still fits a phone.
-  const note = el('p', { className: 'body-small muted', id: 'bg-note', textContent: t.roomBackgroundNote });
-  let url: string | null = null;
-  const sync = () => {
-    const img = current();
-    if (!full) note.hidden = preview.hidden = !img;
-    if (img) view = { fit: img.announce.fit, pos: img.announce.pos, scrim: img.announce.scrim };
-    if (url) URL.revokeObjectURL(url);
-    url = img ? bgUrl(img) : null;
-    preview.style.backgroundImage = url ? `url("${url}")` : '';
-    preview.classList.toggle('empty', !img);
-    preview.setAttribute('aria-label', img ? t.roomBackground : t.bgNone);
-    remove.hidden = !img;
-    preview.dataset.hash = img?.announce.hash ?? '';
-    fit?.set(view.fit);
-    pos?.set(view.pos);
-    scrim?.set(view.scrim);
-    if (pos) pos.root.hidden = view.fit !== 'cover';
-    for (const f of [fit, pos, scrim]) if (f) f.root.toggleAttribute('disabled', !img);
-  };
-  choose.onclick = () => input.click();
-  remove.onclick = () => {
-    onPick(null);
-    sync();
-  };
-  input.onchange = async () => {
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
-    choose.disabled = true;
-    try {
-      onPick(await encodeBackground(file, view));
-    } catch (e) {
-      onError((e as Error).message === 'too-big' ? t.backgroundTooBig : t.backgroundError);
-    } finally {
-      choose.disabled = false;
-      sync();
-    }
-  };
-  sync();
-  const root = full
-    ? el(
-        'div',
-        { className: 'bg-picker full', id: 'bg-picker' },
-        el('div', { className: 'bg-row' }, preview, el('div', { className: 'bg-actions' }, choose, remove)),
-        fit!.root,
-        pos!.root,
-        scrim!.root,
-        el('p', { className: 'body-small muted', textContent: t.roomBackgroundNote }),
-        input,
-      )
-    : el(
-        'section',
-        { className: 'bg-picker compact', id: 'bg-picker' },
-        el('h2', { className: 'field-label', textContent: t.roomBackground }),
-        el('div', { className: 'bg-row' }, preview, choose, remove),
-        note,
-        input,
-      );
-  return { root, sync };
+interface HostBackground {
+  image: BgImage | null;
+  source: BgSource | null;
+  crop: CropRect | null;
+  aspect: CropAspect;
+}
+const noHostBackground = (): HostBackground => ({ image: null, source: null, crop: null, aspect: 'free' });
+
+/**
+ * The crop editor (full-screen dialog): the original image with a crop frame
+ * the host moves and resizes (mouse, touch, or arrow keys; Shift+arrows
+ * resize), aspect presets and Reset. Resolves with the crop in original
+ * pixels, or null if cancelled.
+ */
+function cropEditor(source: BgSource, initial: CropRect | null, initialAspect: CropAspect): Promise<{ crop: CropRect; aspect: CropAspect } | null> {
+  return new Promise((resolve) => {
+    const { w: iw, h: ih } = source;
+    const opener = document.activeElement as HTMLElement | null;
+    const url = URL.createObjectURL(source.blob);
+    const image = el('img', { className: 'crop-image', id: 'crop-image', src: url, alt: '', draggable: false });
+    const hole = el('div', { className: 'crop-hole' });
+    const box = el('div', { className: 'crop-box', id: 'crop-box', tabIndex: 0 });
+    box.setAttribute('role', 'slider');
+    box.setAttribute('aria-label', t.cropTitle);
+    for (const c of CROP_CORNERS) box.append(el('span', { className: `crop-handle ${c}`, id: `crop-handle-${c}` }));
+    for (const h of box.querySelectorAll<HTMLElement>('.crop-handle')) h.dataset.corner = h.id.slice('crop-handle-'.length);
+    const frame = el('div', { className: 'crop-frame', id: 'crop-frame' }, image, el('div', { className: 'crop-shade' }, hole), box);
+    let crop = initial ? clampCrop(initial, iw, ih) : fullCrop(iw, ih);
+    let aspect = initialAspect;
+    const ratio = () => cropAspectRatio(aspect, { w: innerWidth, h: innerHeight });
+    const render = () => {
+      const s = image.clientWidth / iw;
+      for (const e of [hole, box]) Object.assign(e.style, { left: `${crop.x * s}px`, top: `${crop.y * s}px`, width: `${crop.w * s}px`, height: `${crop.h * s}px` });
+      const r = roundCrop(crop, iw, ih);
+      box.dataset.crop = `${r.x},${r.y},${r.w},${r.h}`;
+      box.setAttribute('aria-valuetext', `${r.w}×${r.h}`);
+    };
+    const setAspect = (a: CropAspect) => {
+      aspect = a;
+      const q = ratio();
+      if (q) crop = aspectCrop(crop, q, iw, ih);
+      render();
+    };
+    const aspects = segmented('crop-aspect', t.cropAspect, CROP_ASPECTS, (a) => [null, ASPECT_LABELS[a]], setAspect);
+    aspects.set(aspect);
+    const reset = el('button', { className: 'btn text', id: 'crop-reset', type: 'button' }, icon('fit_screen'), t.cropReset);
+    reset.onclick = () => {
+      crop = fullCrop(iw, ih);
+      aspect = 'free';
+      aspects.set(aspect);
+      render();
+    };
+
+    // Drag the frame to move it, a corner to resize it (in original pixels, whatever the display scale).
+    let drag: { id: number; mode: CropCorner | 'move'; x: number; y: number; from: CropRect } | null = null;
+    box.onpointerdown = (e) => {
+      if (drag) return;
+      e.preventDefault();
+      const corner = (e.target as HTMLElement).dataset.corner as CropCorner | undefined;
+      drag = { id: e.pointerId, mode: corner ?? 'move', x: e.clientX, y: e.clientY, from: crop };
+      box.setPointerCapture(e.pointerId);
+      box.focus({ preventScroll: true });
+    };
+    box.onpointermove = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const s = image.clientWidth / iw || 1;
+      const dx = (e.clientX - drag.x) / s;
+      const dy = (e.clientY - drag.y) / s;
+      crop = drag.mode === 'move' ? moveCrop(drag.from, dx, dy, iw, ih) : resizeCrop(drag.from, drag.mode, dx, dy, iw, ih, ratio());
+      render();
+    };
+    box.onpointerup = box.onpointercancel = (e) => {
+      if (drag?.id === e.pointerId) drag = null;
+    };
+    box.onkeydown = (e) => {
+      const step = Math.max(1, Math.round(Math.max(iw, ih) / 50));
+      const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      crop = e.shiftKey ? resizeCrop(crop, 'se', d[0], d[1], iw, ih, ratio()) : moveCrop(crop, d[0], d[1], iw, ih);
+      render();
+    };
+
+    const cancel = iconButton('close', t.cancel, { id: 'crop-cancel' });
+    const apply = el('button', { className: 'btn filled', id: 'crop-apply', type: 'button', textContent: t.cropApply });
+    const heading = el('h2', { className: 'crop-title', id: 'crop-title', textContent: t.cropTitle });
+    const panel = el(
+      'div',
+      { className: 'crop-dialog', id: 'crop-dialog', tabIndex: -1 },
+      el('header', { className: 'crop-header' }, cancel, heading, apply),
+      el('p', { className: 'body-small muted crop-hint', textContent: t.cropHint }),
+      el('div', { className: 'crop-area' }, frame),
+      el('div', { className: 'crop-tools' }, aspects.root, reset),
+    );
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-labelledby', heading.id);
+    const observer = new ResizeObserver(render);
+    observer.observe(image);
+    image.onload = render;
+    const done = (result: { crop: CropRect; aspect: CropAspect } | null) => {
+      observer.disconnect();
+      panel.remove();
+      URL.revokeObjectURL(url);
+      opener?.focus?.({ preventScroll: true });
+      resolve(result);
+    };
+    cancel.onclick = () => done(null);
+    apply.onclick = () => done({ crop: roundCrop(crop, iw, ih), aspect });
+    panel.onkeydown = (e) => {
+      if (e.key === 'Escape') done(null);
+    };
+    document.body.append(panel);
+    panel.focus({ preventScroll: true });
+    render();
+  });
 }
 
 /**
- * Shows (or clears) the room background behind the room view, from verified
- * bytes only, as a blob URL, rendered the way the host's announce says (fit,
- * focal point, letterbox fill, scrim strength).
+ * Paints a background layer (the room's, or the small preview frame's) from
+ * verified bytes only, as a blob URL, the way the announce says (fit, focal
+ * point, tile size, letterbox fill, scrim strength). `unit` sizes the tiles.
  */
-function setRoomBackground(layer: HTMLElement, img: BgImage | null) {
+function paintBackground(layer: HTMLElement, img: BgImage | null, unit: 'vw' | '%') {
   const a = img?.announce;
   if (layer.dataset.hash !== a?.hash) {
     const old = layer.dataset.url;
@@ -272,7 +332,7 @@ function setRoomBackground(layer: HTMLElement, img: BgImage | null) {
       layer.style.backgroundImage = '';
     }
   }
-  Object.assign(layer.style, a ? bgStyle(a) : { backgroundSize: '', backgroundPosition: '', backgroundRepeat: '', backgroundColor: '' });
+  Object.assign(layer.style, a ? bgStyle(a, unit) : { backgroundSize: '', backgroundPosition: '', backgroundRepeat: '', backgroundColor: '' });
   if (a) {
     layer.dataset.fit = a.fit;
     layer.dataset.scrim = a.scrim;
@@ -281,7 +341,151 @@ function setRoomBackground(layer: HTMLElement, img: BgImage | null) {
     delete layer.dataset.scrim;
   }
   layer.hidden = !img;
+}
+
+/** Shows (or clears) the room background behind the room view. */
+function setRoomBackground(layer: HTMLElement, img: BgImage | null) {
+  paintBackground(layer, img, 'vw');
   app.classList.toggle('has-bg', !!img);
+}
+
+/** A small phone-shaped preview of the room look before the broadcast: the background with its scrim, a fake stage and chat. */
+function roomLook(): { root: HTMLElement; show(img: BgImage | null): void } {
+  const layer = el('div', { className: 'room-bg bg-look-layer', hidden: true });
+  const stage = el('div', { className: 'bg-look-stage' }, el('span', { className: 'bg-look-avatar host' }), el('span', { className: 'bg-look-avatar' }), el('span', { className: 'bg-look-avatar' }));
+  const chat = el('div', { className: 'bg-look-chat' }, el('span', { className: 'bg-look-line' }), el('span', { className: 'bg-look-line short' }), el('span', { className: 'bg-look-line' }));
+  const root = el('div', { className: 'bg-look', id: 'bg-look' }, layer, stage, chat);
+  root.setAttribute('role', 'img');
+  root.setAttribute('aria-label', t.bgLook);
+  return {
+    root,
+    show(img) {
+      paintBackground(layer, img, '%');
+      root.classList.toggle('has-bg', !!img);
+    },
+  };
+}
+
+/**
+ * Host: the background sheet, one implementation for the create screen and
+ * the room: thumbnail, Choose, Crop, Remove, fit, focal point, tile size and
+ * scrim. A picked file opens the crop editor; the crop is applied here when
+ * encoding (scaled, metadata dropped), so only the cropped image is ever
+ * sent. Changing the crop re-encodes (a new hash, a new transfer); changing
+ * the view keeps the bytes. `onChange` gets the image to announce (null =
+ * removed). `withLook` adds the small room preview (the create screen; in the
+ * room the real room behind the sheet is the preview).
+ */
+function backgroundSheet(bg: HostBackground, onChange: (img: BgImage | null) => void, onError: (msg: string) => void, withLook: boolean): Sheet & { sync(): void } {
+  const input = el('input', { type: 'file', accept: 'image/*', id: 'bg-file', hidden: true });
+  const preview = el('div', { className: 'bg-preview', id: 'bg-preview' });
+  preview.setAttribute('role', 'img');
+  const choose = el('button', { className: 'btn tonal', id: 'bg-choose', type: 'button' }, icon('image'), t.chooseBackground);
+  const cropButton = el('button', { className: 'btn tonal', id: 'bg-crop', type: 'button' }, icon('crop'), t.cropBackground);
+  const remove = el('button', { className: 'btn text', id: 'bg-remove', type: 'button' }, icon('hide_image'), t.removeBackground);
+  /** what the next encoded image starts with: the current one's view, else the defaults */
+  let view: BgView = { ...DEFAULT_BG_VIEW };
+  const setImage = (img: BgImage | null) => {
+    bg.image = img;
+    onChange(img);
+    sync();
+  };
+  const setView = (v: Partial<BgView>) => {
+    view = { ...view, ...v };
+    if (bg.image) setImage(withBgView(bg.image, view));
+    else sync();
+  };
+  const fit = segmented('bg-fit', t.bgFit, FIT_ORDER, (v) => FIT_LABELS[v], (v) => setView({ fit: v }));
+  fit.root.classList.add('grid');
+  const pos = segmented('bg-pos', t.bgPos, BG_POSITIONS, (v) => [null, POS_LABELS[v]], (v) => setView({ pos: v }));
+  const tile = segmented('bg-tile', t.bgTile, BG_TILES, (v) => [null, TILE_LABELS[v]], (v) => setView({ tile: v }));
+  const scrim = segmented('bg-scrim', t.bgScrim, BG_SCRIMS, (v) => [null, SCRIM_LABELS[v]], (v) => setView({ scrim: v }));
+  const look = withLook ? roomLook() : null;
+  let url: string | null = null;
+  let busy = false;
+  const sync = () => {
+    const img = bg.image;
+    if (img) view = { fit: img.announce.fit, pos: img.announce.pos, scrim: img.announce.scrim, tile: img.announce.tile };
+    if (url) URL.revokeObjectURL(url);
+    url = img ? bgUrl(img) : null;
+    preview.style.backgroundImage = url ? `url("${url}")` : '';
+    preview.classList.toggle('empty', !img);
+    preview.setAttribute('aria-label', img ? t.roomBackground : t.bgNone);
+    preview.dataset.hash = img?.announce.hash ?? '';
+    remove.hidden = !img;
+    cropButton.hidden = !bg.source || !img;
+    choose.disabled = cropButton.disabled = remove.disabled = busy;
+    fit.set(view.fit);
+    pos.set(view.pos);
+    tile.set(view.tile);
+    scrim.set(view.scrim);
+    pos.root.hidden = view.fit !== 'cover';
+    tile.root.hidden = view.fit !== 'tile';
+    for (const f of [fit, pos, tile, scrim]) f.root.toggleAttribute('disabled', !img);
+    look?.show(img);
+  };
+  /** Encodes the crop of `source` (only that region is drawn and sent) and announces it. */
+  const encode = async (source: BgSource, crop: CropRect) => {
+    busy = true;
+    sync();
+    try {
+      const img = await encodeBackground(source.blob, view, crop);
+      bg.source = source;
+      bg.crop = crop;
+      busy = false;
+      setImage(img);
+    } catch (e) {
+      onError((e as Error).message === 'too-big' ? t.backgroundTooBig : t.backgroundError);
+    } finally {
+      busy = false;
+      sync();
+    }
+  };
+  /** Opens the crop editor; a new picture starts from the whole image, and Cancel then keeps it whole. */
+  const editCrop = async (source: BgSource, fresh: boolean) => {
+    const result = await cropEditor(source, fresh ? null : bg.crop, fresh ? 'free' : bg.aspect);
+    if (result) bg.aspect = result.aspect;
+    else if (!fresh) return;
+    const crop = result?.crop ?? fullCrop(source.w, source.h);
+    // The same crop of the same picture: same bytes, nothing to send.
+    if (!fresh && bg.crop && sameCrop(crop, bg.crop)) return;
+    await encode(source, crop);
+  };
+  choose.onclick = () => input.click();
+  cropButton.onclick = () => bg.source && void editCrop(bg.source, false);
+  remove.onclick = () => {
+    bg.source = bg.crop = null;
+    bg.aspect = 'free';
+    setImage(null);
+  };
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    let source: BgSource;
+    try {
+      source = await loadBgSource(file);
+    } catch {
+      onError(t.backgroundError);
+      return;
+    }
+    await editCrop(source, true);
+  };
+  const root = el(
+    'div',
+    { className: 'bg-picker', id: 'bg-picker' },
+    el('div', { className: 'bg-row' }, ...(look ? [look.root] : []), el('div', { className: 'bg-actions' }, preview, choose, cropButton, remove)),
+    fit.root,
+    pos.root,
+    tile.root,
+    scrim.root,
+    el('p', { className: 'body-small muted', id: 'bg-note', textContent: t.roomBackgroundNote }),
+    input,
+  );
+  const sheet = makeSheet('bg-sheet', t.bgTitle, root);
+  sheet.onToggle = (open) => open && sync();
+  sync();
+  return Object.assign(sheet, { sync });
 }
 
 function nameField(): HTMLInputElement {
@@ -596,12 +800,12 @@ function identityPanel(onChange: () => void): { root: HTMLElement; useAccount():
   };
 }
 
-/** The background picked on the create screen, handed to the room. */
-let startBackground: BgImage | null = null;
+/** The background set up on the create screen (with its original and crop), handed to the room. */
+let startBackground: HostBackground = noHostBackground();
 
 function showStart(link: RoomLink | null, error?: string) {
   app.replaceChildren();
-  if (!link) startBackground = null;
+  if (!link) startBackground = noHostBackground();
   app.className = 'start-view';
   const name = nameField();
   const picker = link ? null : modePicker();
@@ -638,18 +842,36 @@ function showStart(link: RoomLink | null, error?: string) {
     el('p', { className: 'body-small muted', textContent: t.privacy }),
     el('p', { className: 'body-small muted', id: 'identity-note', textContent: t.identityNote }),
   );
-  // Creating a room: the host may pick the background before starting (a row on the screen itself).
-  const bgPicker = link
+  // Creating a room: a compact row (thumbnail + one button) opens the same background sheet as in the room, with a preview of the room look.
+  const bgSheet = link
     ? null
-    : backgroundPicker(
-        () => startBackground,
-        (img) => (startBackground = img),
+    : backgroundSheet(
+        startBackground,
+        () => syncBgRow(),
         (msg) => {
+          bgSheet?.close();
           errorBox.textContent = msg;
           errorBox.hidden = false;
         },
-        false,
+        true,
       );
+  const bgThumb = el('div', { className: 'bg-preview', id: 'bg-row-thumb' });
+  bgThumb.setAttribute('aria-hidden', 'true');
+  const bgOpen = el('button', { className: 'btn tonal', id: 'bg-open', type: 'button' }, icon('image'), t.bgOpen);
+  bgOpen.onclick = () => bgSheet?.open();
+  const bgRow = bgSheet
+    ? el('section', { className: 'bg-start-row', id: 'bg-start-row' }, el('h2', { className: 'field-label', textContent: t.roomBackground }), el('div', { className: 'bg-row' }, bgThumb, bgOpen))
+    : null;
+  let bgThumbUrl: string | null = null;
+  function syncBgRow() {
+    const img = startBackground.image;
+    if (bgThumbUrl) URL.revokeObjectURL(bgThumbUrl);
+    bgThumbUrl = img ? bgUrl(img) : null;
+    bgThumb.style.backgroundImage = bgThumbUrl ? `url("${bgThumbUrl}")` : '';
+    bgThumb.hidden = !img;
+    bgThumb.dataset.hash = img?.announce.hash ?? '';
+  }
+  syncBgRow();
   const settings = makeSheet('settings-sheet', t.settings, settingsBody());
   const infoBtn = iconButton('info', t.info, { id: 'info-button' });
   infoBtn.onclick = () => info.open();
@@ -665,13 +887,14 @@ function showStart(link: RoomLink | null, error?: string) {
       name,
       identity.root,
       picker ? picker.root : modeInfo(link!.mode, false),
-      ...(bgPicker ? [bgPicker.root] : []),
+      ...(bgRow ? [bgRow] : []),
       errorBox,
       go,
     ),
     sourceLink(),
     info.root,
     settings.root,
+    ...(bgSheet ? [bgSheet.root] : []),
   );
 }
 
@@ -932,8 +1155,8 @@ function showCall(s: CallSetup) {
   // The room background (from the host; verified before it is shown).
   const bgLayer = el('div', { className: 'room-bg', id: 'room-bg', hidden: true });
   bgLayer.setAttribute('aria-hidden', 'true');
-  let hostBackground: BgImage | null = isHost ? startBackground : null;
-  startBackground = null;
+  const hostBackground: HostBackground = isHost ? startBackground : noHostBackground();
+  startBackground = noHostBackground();
 
   // Info sheet: everything long lives here.
   const infoSheet = makeSheet(
@@ -953,22 +1176,7 @@ function showCall(s: CallSetup) {
   const infoBtn = iconButton('info', t.info, { id: 'info-button' });
   infoBtn.onclick = () => infoSheet.open();
   // Background (host only): an image button in the controls opens a sheet; changes show behind it at once and go out in the next hello.
-  const bgSheet = isHost
-    ? (() => {
-        const picker = backgroundPicker(
-          () => hostBackground,
-          (img) => {
-            hostBackground = img;
-            call.setBackground(img);
-          },
-          (msg) => showToast(msg, true),
-          true,
-        );
-        const sheet = makeSheet('bg-sheet', t.bgTitle, picker.root);
-        sheet.onToggle = (open) => open && picker.sync();
-        return sheet;
-      })()
-    : null;
+  const bgSheet = isHost ? backgroundSheet(hostBackground, (img) => call.setBackground(img), (msg) => showToast(msg, true), false) : null;
   const bgButton = iconButton('image', t.bgButton, { id: 'bg-button', hidden: !isHost });
   bgButton.onclick = () => bgSheet?.open();
   modeButton.onclick = () => infoSheet.open();
@@ -1168,7 +1376,7 @@ function showCall(s: CallSetup) {
     },
   );
   (window as any).__nostrCall = call; // for the E2E test and debugging
-  if (hostBackground) call.setBackground(hostBackground);
+  if (hostBackground.image) call.setBackground(hostBackground.image);
 
   // Linked account: build this room's proof. Nostr signs at once (nothing is
   // published); Bluesky writes its record only when our name may go out (in

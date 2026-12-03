@@ -48,10 +48,18 @@ async function expectBackground(page: Page, hash: string | null) {
   else expect(s.image).toBe('none');
 }
 
+/** Picks a file in the open background sheet; the crop editor opens on the whole image, Apply keeps it whole. */
+async function chooseFile(host: Page, png: Buffer) {
+  await host.setInputFiles('#bg-file', { name: 'bg.png', mimeType: 'image/png', buffer: png });
+  await expect(host.locator('#crop-dialog')).toBeVisible();
+  await host.click('#crop-apply');
+  await expect(host.locator('#crop-dialog')).toHaveCount(0);
+}
+
 async function pickBackground(host: Page, png: Buffer): Promise<string> {
   await host.click('#bg-button');
   const before = (await host.locator('#bg-preview').getAttribute('data-hash')) ?? '';
-  await host.setInputFiles('#bg-file', { name: 'bg.png', mimeType: 'image/png', buffer: png });
+  await chooseFile(host, png);
   await expect(host.locator('#bg-preview')).toBeVisible();
   await expect(host.locator('#bg-preview')).not.toHaveAttribute('data-hash', before);
   const hash = await host.locator('#bg-preview').getAttribute('data-hash');
@@ -113,15 +121,21 @@ test('the host sets a background; a listener and a speaker show the same one; re
 
 test('a background picked on the create screen is there from the start', async ({ browser }) => {
   const host = await openPage(browser, 'Hana');
-  // A visible row on the create screen, not hidden in Settings.
-  await expect(host.locator('#bg-picker')).toBeVisible();
+  // A visible row on the create screen, not hidden in Settings; it opens the background sheet.
+  await expect(host.locator('#bg-start-row')).toBeVisible();
+  await expect(host.locator('#bg-row-thumb')).toBeHidden();
+  await host.click('#bg-open');
+  await expect(host.locator('#bg-sheet')).toBeVisible();
   await expect(host.locator('#bg-choose')).toBeVisible();
   await expect(host.locator('#bg-remove')).toBeHidden();
-  await host.setInputFiles('#bg-file', { name: 'bg.png', mimeType: 'image/png', buffer: gradientPng(800, 600, 1) });
-  await expect(host.locator('#bg-preview')).toBeVisible();
+  await expect(host.locator('#bg-crop')).toBeHidden();
+  await chooseFile(host, gradientPng(800, 600, 1));
   await expect(host.locator('#bg-preview')).not.toHaveAttribute('data-hash', '');
   const hash = (await host.locator('#bg-preview').getAttribute('data-hash'))!;
   await expect(host.locator('#bg-remove')).toBeVisible();
+  await expect(host.locator('#bg-crop')).toBeVisible();
+  await host.click('#bg-sheet-close');
+  await expect(host.locator('#bg-row-thumb')).toHaveAttribute('data-hash', hash);
   await host.click('#go');
   await expectBackground(host, hash);
   const lia = await openPage(browser, 'Lia', host.url());
@@ -160,7 +174,7 @@ test('fit and scrim: the host picks a square image, Whole + light scrim; a liste
   await expect(host.locator('#bg-button')).toHaveAttribute('aria-label', /.+/);
   await host.click('#bg-button');
   await expect(host.locator('#bg-sheet')).toBeVisible();
-  await host.setInputFiles('#bg-file', { name: 'cat.png', mimeType: 'image/png', buffer: cartoonPng(900) });
+  await chooseFile(host, cartoonPng(900));
   await expect(host.locator('#bg-preview')).not.toHaveAttribute('data-hash', '');
   const hash = (await host.locator('#bg-preview').getAttribute('data-hash'))!;
   // Kept whole: square stays square.
@@ -191,4 +205,123 @@ test('fit and scrim: the host picks a square image, Whole + light scrim; a liste
   expect((await layerLook(lia)).repeat).toBe('repeat');
   expect((await layerLook(lia)).size).toBe((await layerLook(host)).size);
   expect(await lia.evaluate(() => (window as any).__nostrCall.backgroundHash())).toBe(hash);
+});
+
+/** Drags with the mouse from one point to another in small steps. */
+async function drag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+}
+
+/** In the open crop editor: drags the bottom-right corner to the centre of the image (the top-left quadrant of a square). */
+async function cropTopLeftQuadrant(host: Page) {
+  await expect(host.locator('#crop-box')).toHaveAttribute('data-crop', /^0,0,\d+,\d+$/);
+  const img = (await host.locator('#crop-image').boundingBox())!;
+  const se = (await host.locator('#crop-handle-se').boundingBox())!;
+  await drag(host, { x: se.x + se.width / 2, y: se.y + se.height / 2 }, { x: img.x + img.width / 2, y: img.y + img.height / 2 });
+}
+
+/** The natural size of the image a page shows behind the room (decoded from its verified blob). */
+const shownSize = (page: Page) =>
+  page.evaluate(async () => {
+    const layer = document.getElementById('room-bg')!;
+    const url = layer.dataset.url;
+    if (!url) return null;
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return { w: img.naturalWidth, h: img.naturalHeight };
+  });
+
+test('crop: the host crops a square image to its top-left quadrant; a listener gets only that part; a fit change follows without a resend', async ({ browser }) => {
+  const host = await openPage(browser, 'Hana');
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+  const lia = await openPage(browser, 'Lia', host.url());
+  await lia.click('#go');
+  await expect.poll(() => host.evaluate(() => (window as any).__nostrCall.peerViews().filter((p: any) => p.state === 'connected').length), { timeout: 20_000 }).toBe(1);
+
+  await host.click('#bg-button');
+  await host.setInputFiles('#bg-file', { name: 'cat.png', mimeType: 'image/png', buffer: cartoonPng(800) });
+  await expect(host.locator('#crop-dialog')).toBeVisible();
+  // The editor shows the original with the frame on the whole image; corner hit areas are at least 24px.
+  await expect(host.locator('#crop-box')).toHaveAttribute('data-crop', '0,0,800,800');
+  const handle = (await host.locator('#crop-handle-nw').boundingBox())!;
+  expect(Math.min(handle.width, handle.height)).toBeGreaterThanOrEqual(24);
+  await cropTopLeftQuadrant(host);
+  const crop = (await host.locator('#crop-box').getAttribute('data-crop'))!.split(',').map(Number);
+  expect(crop[0]).toBe(0);
+  expect(crop[1]).toBe(0);
+  expect(Math.abs(crop[2] - 400)).toBeLessThanOrEqual(8);
+  expect(Math.abs(crop[3] - 400)).toBeLessThanOrEqual(8);
+  await host.click('#crop-apply');
+  await expect(host.locator('#crop-dialog')).toHaveCount(0);
+  await expect(host.locator('#bg-preview')).not.toHaveAttribute('data-hash', '');
+  const hash = (await host.locator('#bg-preview').getAttribute('data-hash'))!;
+  const announce = await host.evaluate(() => (window as any).__nostrCall['bg'].announce);
+  expect([announce.w, announce.h]).toEqual([crop[2], crop[3]]);
+
+  // The listener gets an image of the crop's size (and aspect), not the whole picture.
+  await expectBackground(lia, hash);
+  const got = (await shownSize(lia))!;
+  expect(got).toEqual({ w: crop[2], h: crop[3] });
+
+  // Re-crop without picking again: the editor opens on the original with the last crop; Reset = the whole image, a new hash.
+  await host.click('#bg-crop');
+  await expect(host.locator('#crop-box')).toHaveAttribute('data-crop', crop.join(','));
+  await host.click('label[for="crop-aspect-16:9"]');
+  const wide = (await host.locator('#crop-box').getAttribute('data-crop'))!.split(',').map(Number);
+  expect(wide[2] / wide[3]).toBeCloseTo(16 / 9, 1);
+  await host.click('#crop-reset');
+  await expect(host.locator('#crop-box')).toHaveAttribute('data-crop', '0,0,800,800');
+  // Cancel keeps the current crop.
+  await host.click('#crop-cancel');
+  expect(await host.locator('#bg-preview').getAttribute('data-hash')).toBe(hash);
+
+  // Fit = tile (and a tile size): the same image, the listener redraws from its copy.
+  const sendsBefore = await host.evaluate(() => [...(window as any).__nostrCall['peers'].values()].map((p: any) => p.bgSends).reduce((a: number, b: number) => a + b, 0));
+  await host.click('label[for="bg-fit-tile"]');
+  await expect(host.locator('#bg-tile')).toBeVisible();
+  await host.click('label[for="bg-tile-small"]');
+  await host.click('#bg-sheet-close');
+  expect(await host.locator('#bg-preview').getAttribute('data-hash')).toBe(hash);
+  await expect.poll(async () => (await layerLook(lia)).fit, { timeout: 20_000 }).toBe('tile');
+  await expect.poll(async () => (await layerLook(lia)).size).toBe((await layerLook(host)).size);
+  expect((await layerLook(lia)).repeat).toBe('repeat');
+  expect(await lia.evaluate(() => (window as any).__nostrCall.backgroundHash())).toBe(hash);
+  const sendsAfter = await host.evaluate(() => [...(window as any).__nostrCall['peers'].values()].map((p: any) => p.bgSends).reduce((a: number, b: number) => a + b, 0));
+  expect(sendsAfter).toBe(sendsBefore);
+});
+
+test('pre-broadcast: crop + whole + scrim set on the create screen (with the room preview); a joining listener sees them', async ({ browser }) => {
+  const host = await openPage(browser, 'Hana');
+  await host.click('#bg-open');
+  await expect(host.locator('#bg-look')).toBeVisible();
+  await host.setInputFiles('#bg-file', { name: 'cat.png', mimeType: 'image/png', buffer: cartoonPng(800) });
+  await cropTopLeftQuadrant(host);
+  const crop = (await host.locator('#crop-box').getAttribute('data-crop'))!.split(',').map(Number);
+  await host.click('#crop-apply');
+  await expect(host.locator('#bg-preview')).not.toHaveAttribute('data-hash', '');
+  await host.click('label[for="bg-fit-contain"]');
+  await host.click('label[for="bg-scrim-strong"]');
+  // The preview frame shows the same look.
+  const look = host.locator('#bg-look .room-bg');
+  await expect(look).toHaveAttribute('data-fit', 'contain');
+  await expect(look).toHaveAttribute('data-scrim', 'strong');
+  const hash = (await host.locator('#bg-preview').getAttribute('data-hash'))!;
+  await host.click('#bg-sheet-close');
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+
+  const lia = await openPage(browser, 'Lia', host.url());
+  await lia.click('#go');
+  await expectBackground(lia, hash);
+  await expect.poll(async () => (await layerLook(lia)).fit, { timeout: 20_000 }).toBe('contain');
+  expect((await layerLook(lia)).scrim).toBe('strong');
+  expect(await shownSize(lia)).toEqual({ w: crop[2], h: crop[3] });
+  // The host can still re-crop in the room (the original came along).
+  await host.click('#bg-button');
+  await expect(host.locator('#bg-crop')).toBeVisible();
 });
