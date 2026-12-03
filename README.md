@@ -24,7 +24,8 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
 
 **Host**
 
-1. Open the page, type your name, choose **who sees names** (fixed for the
+1. Open the page, optionally give the room a **name** (shown to listeners
+   before they join and as the page title), type your name, choose **who sees names** (fixed for the
    room), press **Start a room (host)**. Allow the microphone.
    - **Named – the host sees names** (default): listeners' names reach you only.
    - **Named – everyone sees the list**: everyone sees who is listening, and

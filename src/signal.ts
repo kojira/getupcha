@@ -1,5 +1,5 @@
 // Signalling message format and the rules that do not depend on WebRTC.
-import { isRoomMode, type RoomMode } from './room';
+import { cleanRoomName, isRoomMode, type RoomMode } from './room';
 
 /**
  * How a participant presents itself; travels inside the encrypted message.
@@ -98,6 +98,8 @@ export interface SignalMessage {
   people?: [string, string][];
   /** host hello: speakers whose mesh link with the host is connected (for everyone's "Connecting…") */
   live?: string[];
+  /** host hello: the room name ('' = none); wins over the one in the link */
+  roomName?: string;
   /** sender clock, ms */
   ts: number;
 }
@@ -219,6 +221,11 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
       people.push([x[0], p.name]);
     }
     m.people = people;
+  }
+  if (m.roomName !== undefined) {
+    const name = cleanRoomName(m.roomName);
+    if (name === null) return null;
+    m.roomName = name;
   }
   if (m.live !== undefined) {
     if (!Array.isArray(m.live) || m.live.length > MAX_SPEAKERS) return null;

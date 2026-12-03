@@ -153,6 +153,12 @@ describe('Roster: signed approve/revoke', () => {
     expect(r.list()).toEqual([X]);
   });
 
+  it('parseSignal cleans the room name in a hello and rejects a non-string one', () => {
+    expect(parseSignal(JSON.stringify(msg('hello', H, { roomName: ' Talk\n night ' })), H)?.roomName).toBe('Talk night');
+    expect(parseSignal(JSON.stringify(msg('hello', H, { roomName: '' })), H)?.roomName).toBe('');
+    expect(parseSignal(JSON.stringify(msg('hello', H, { roomName: 5 })), H)).toBe(null);
+  });
+
   it('parseSignal requires a pubkey subject for approve/revoke', () => {
     expect(parseSignal(JSON.stringify(msg('approve', H, { to: S })), H)?.to).toBe(S);
     expect(parseSignal(JSON.stringify(msg('approve', H)), H)).toBe(null);

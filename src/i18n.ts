@@ -85,6 +85,8 @@ const en = {
   notStartedYet: 'Not started yet',
   tapToGoOnStage: "Tap 'Start speaking' to go on stage",
   listenerLabel: 'Listener',
+  roomName: 'Room name (optional)',
+  roomNamePlaceholder: 'e.g. Friday night talk',
 };
 
 const ja: typeof en = {
@@ -172,6 +174,8 @@ const ja: typeof en = {
   notStartedYet: 'まだ話しはじめていません',
   tapToGoOnStage: '「話しはじめる」をタップするとステージに上がります',
   listenerLabel: 'リスナー',
+  roomName: 'ルーム名（任意）',
+  roomNamePlaceholder: '例：金曜夜のおしゃべり',
 };
 
 export type Strings = typeof en;

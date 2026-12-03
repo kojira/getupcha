@@ -67,6 +67,18 @@ no UI to change it during a broadcast):
   addresses (it must have them to send audio directly), timing, and anything
   posted in chat. In named/everyone, everyone trusts the host's list.
 
+## Room name (v2.3)
+
+Optional, set by the host on the create screen (at most 60 code points, one
+line, control characters dropped; `cleanRoomName`). It is not secret but lives
+in the fragment with the rest of the link, compactly as base64url UTF-8:
+`#<secret>.<host pubkey>.m=<mode>.n=<base64url name>`. The join screen shows it
+before joining; in the room it is the heading and `document.title`. Rendered
+with `textContent` only. The host re-asserts it in its signed hello
+(`roomName`, `''` = none); after joining, the **host's hello wins** over the
+link (someone could have edited the link). Old links, links without `.n=` and
+names that do not decode show the default title.
+
 ## Speaker "connecting" feedback (v2.1)
 
 `SelfView.stage` after **Start speaking** (`stageState`):
@@ -164,7 +176,8 @@ tile). Then the existing Connecting… → on-stage flow.
   `raise`, `lower`, `approve`, `revoke`. Extra fields: `link: "mesh"|"feed"`
   (offer/answer/ice), `sealed` (see below), `text` (chat), `speakers` and
   `listeners` (host hello), `hand` (listener hello), `retry` (hello: please
-  rebuild our link), `mode`, `live`, `people` (host hello, v2.1). `profile`
+  rebuild our link), `mode`, `live`, `people` (host hello, v2.1), `roomName`
+(host hello, v2.3). `profile`
   is optional since v2.1 (see the room visibility mode); chat must have it.
 - `from` must equal the event `pubkey` (the event is signed by that key), and
   the event signature is verified. Messages with `to` set to someone else are

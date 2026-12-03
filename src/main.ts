@@ -3,7 +3,7 @@ import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { Call, type ChatMessage, type Hand, type PeerView, type SelfView } from './call';
 import { t } from './i18n';
 import { DEFAULT_RELAYS, parseRelayList, type RelayStatus } from './relays';
-import { deriveRoomKeys, formatRoomFragment, newRoomSecret, parseRoomFragment, type RoomLink, type RoomMode } from './room';
+import { MAX_ROOM_NAME_LENGTH, cleanRoomName, deriveRoomKeys, formatRoomFragment, newRoomSecret, parseRoomFragment, type RoomLink, type RoomMode } from './room';
 import { MAX_CHAT_LENGTH, type Role } from './signal';
 import { SpeakingMeter } from './speaking';
 
@@ -85,6 +85,14 @@ function nameField(): HTMLInputElement {
   });
 }
 
+/** The page heading and document.title: the room name if there is one, else the app title. Text only. */
+function setRoomTitle(h1: HTMLElement, roomName: string | undefined) {
+  const name = roomName ? cleanRoomName(roomName) : '';
+  h1.textContent = name || t.title;
+  h1.dataset.roomName = name ?? '';
+  document.title = name ? `${name} – ${t.title}` : t.title;
+}
+
 function modeBadge(mode: RoomMode): string {
   return mode === 'anonymous' ? t.modeBadgeAnonymous : mode === 'named-everyone' ? t.modeBadgeNamedEveryone : t.modeBadgeNamedHost;
 }
@@ -129,6 +137,11 @@ function showStart(link: RoomLink | null, error?: string) {
   app.replaceChildren();
   const name = nameField();
   const picker = link ? null : modePicker();
+  const roomNameInput = link
+    ? null
+    : el('input', { id: 'room-name', placeholder: t.roomNamePlaceholder, maxLength: MAX_ROOM_NAME_LENGTH, autocomplete: 'off' });
+  const heading = el('h1', { id: 'room-title' });
+  setRoomTitle(heading, link?.name);
   const go = el('button', { className: 'primary', id: 'go', textContent: link ? t.joinCall : t.newCall });
   const errorBox = el('div', { className: 'banner error', hidden: !error, textContent: error ?? '' });
   go.onclick = async () => {
@@ -136,7 +149,7 @@ function showStart(link: RoomLink | null, error?: string) {
     localStorage.setItem(NAME_KEY, n);
     go.disabled = true;
     try {
-      await startCall(link, n, picker?.value() ?? 'named-host');
+      await startCall(link, n, picker?.value() ?? 'named-host', cleanRoomName(roomNameInput?.value ?? '') ?? '');
     } catch (e) {
       console.error(e);
       errorBox.textContent = t.micError;
@@ -148,11 +161,12 @@ function showStart(link: RoomLink | null, error?: string) {
     if (e.key === 'Enter') go.click();
   };
   app.append(
-    el('h1', { textContent: t.title }),
+    heading,
     el('p', { className: 'muted', textContent: t.tagline }),
     el(
       'div',
       { className: 'card' },
+      ...(roomNameInput ? [el('label', { htmlFor: 'room-name', textContent: t.roomName }), roomNameInput] : []),
       el('label', { htmlFor: 'name', textContent: t.yourName }),
       name,
       picker ? picker.root : modeInfo(link!.mode),
@@ -165,7 +179,7 @@ function showStart(link: RoomLink | null, error?: string) {
   );
 }
 
-async function startCall(link: RoomLink | null, name: string, newMode: RoomMode) {
+async function startCall(link: RoomLink | null, name: string, newMode: RoomMode, newRoomName: string) {
   // Audio playback must start from this tap (iOS Safari).
   const audioCtx = new AudioContext();
   void audioCtx.resume();
@@ -174,7 +188,7 @@ async function startCall(link: RoomLink | null, name: string, newMode: RoomMode)
   let role: 'host' | 'listener';
   if (!link) {
     secretKey = generateSecretKey();
-    link = { secret: newRoomSecret(), hostPubkey: getPublicKey(secretKey), mode: newMode };
+    link = { secret: newRoomSecret(), hostPubkey: getPublicKey(secretKey), mode: newMode, ...(newRoomName ? { name: newRoomName } : {}) };
     role = 'host';
   } else {
     const saved = fromHex(sessionStorage.getItem(HOST_KEY_PREFIX + link.hostPubkey) ?? '');
@@ -260,6 +274,9 @@ function roleLabel(role: Role): string {
 function showCall(s: CallSetup) {
   app.replaceChildren();
   const isHost = s.role === 'host';
+  const heading = el('h1', { id: 'room-title' });
+  let roomName = s.link.name ?? '';
+  setRoomTitle(heading, roomName);
   const tiles = el('div', { className: 'tiles', id: 'tiles' });
   const banners = el('div');
   const toast = el('div', { className: 'toast', id: 'toast', hidden: true });
@@ -315,7 +332,7 @@ function showCall(s: CallSetup) {
   const leave = el('button', { className: 'danger', id: 'leave', textContent: t.leave });
 
   app.append(
-    el('h1', { textContent: t.title }),
+    heading,
     el(
       'div',
       { className: 'card' },
@@ -370,6 +387,7 @@ function showCall(s: CallSetup) {
       profile: { name: s.name },
       role: s.role,
       mode: s.link.mode,
+      roomName: s.link.name,
       anonymousLabel: t.anonymousLabel,
       listenerLabel: t.listenerLabel,
       relays: loadRelays(),
@@ -420,6 +438,11 @@ function showCall(s: CallSetup) {
     approvedShown = self.approved;
     stepping = false;
     lastRole = self.role;
+    if (self.roomName !== roomName) {
+      // The host's signed hello wins over the name in the link.
+      roomName = self.roomName;
+      setRoomTitle(heading, roomName);
+    }
     if (self.mode !== roomMode) {
       // The host's hello says a stricter mode than the link: show that one.
       roomMode = self.mode;
@@ -699,6 +722,7 @@ function showCall(s: CallSetup) {
     doLeave();
     removeEventListener('pagehide', doLeave);
     history.replaceState(null, '', location.pathname + location.search);
+    document.title = t.title;
     app.replaceChildren(
       el('h1', { textContent: t.title }),
       el('p', { textContent: t.leftCall }),

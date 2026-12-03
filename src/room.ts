@@ -83,24 +83,57 @@ export function stricterMode(a: RoomMode, b: RoomMode): RoomMode {
   return MODE_STRICTNESS[a] >= MODE_STRICTNESS[b] ? a : b;
 }
 
-/** What the URL fragment carries: the room secret, the host's per-call pubkey and the room mode. */
+/** What the URL fragment carries: the room secret, the host's per-call pubkey, the room mode and an optional room name. */
 export interface RoomLink {
   secret: Uint8Array;
   hostPubkey: string;
   mode: RoomMode;
+  /** optional, set by the host; not secret, shown as text only. The host's hello wins over the link. */
+  name?: string;
+}
+
+export const MAX_ROOM_NAME_LENGTH = 60;
+
+/**
+ * Trims a room name, drops control characters (newlines too: it is a one-line
+ * title) and cuts it to MAX_ROOM_NAME_LENGTH code points. '' = no name;
+ * null if it is not a string.
+ */
+export function cleanRoomName(x: unknown): string | null {
+  if (typeof x !== 'string') return null;
+  const s = x.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return Array.from(s).slice(0, MAX_ROOM_NAME_LENGTH).join('');
+}
+
+function utf8ToBase64url(text: string): string {
+  let s = '';
+  for (const b of new TextEncoder().encode(text)) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64urlToUtf8(text: string): string | null {
+  try {
+    const bin = atob(text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4));
+    return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+  } catch {
+    return null;
+  }
 }
 
 export function formatRoomFragment(link: RoomLink): string {
-  return `${encodeSecret(link.secret)}.${link.hostPubkey}.m=${MODE_CODES[link.mode]}`;
+  const base = `${encodeSecret(link.secret)}.${link.hostPubkey}.m=${MODE_CODES[link.mode]}`;
+  const name = cleanRoomName(link.name ?? '');
+  return name ? `${base}.n=${utf8ToBase64url(name)}` : base;
 }
 
 /**
- * Parses `#<base64url secret>.<host pubkey hex>[.m=<a|n-h|n-e>]`; returns null
- * if malformed. Old links without a mode are `named-host` (v2 behaviour); an
- * unknown mode code is read as the strictest mode, `anonymous`.
+ * Parses `#<base64url secret>.<host pubkey hex>[.m=<a|n-h|n-e>][.n=<base64url UTF-8 room name>]`;
+ * returns null if malformed. Old links without a mode are `named-host` (v2
+ * behaviour); an unknown mode code is read as the strictest mode, `anonymous`.
+ * A room name that does not decode is ignored (the link still works).
  */
 export function parseRoomFragment(hash: string): RoomLink | null {
-  const m = /^#?([A-Za-z0-9_-]{43})\.([0-9a-f]{64})(?:\.m=([a-z-]{1,8}))?$/.exec(hash);
+  const m = /^#?([A-Za-z0-9_-]{43})\.([0-9a-f]{64})(?:\.m=([a-z-]{1,8}))?(?:\.n=([A-Za-z0-9_-]{1,400}))?$/.exec(hash);
   if (!m) return null;
   const secret = decodeSecret(m[1]);
   if (!secret) return null;
@@ -109,7 +142,12 @@ export function parseRoomFragment(hash: string): RoomLink | null {
     const known = (Object.keys(MODE_CODES) as RoomMode[]).find((k) => MODE_CODES[k] === m[3]);
     mode = known ?? 'anonymous';
   }
-  return { secret, hostPubkey: m[2], mode };
+  const link: RoomLink = { secret, hostPubkey: m[2], mode };
+  if (m[4] !== undefined) {
+    const name = cleanRoomName(base64urlToUtf8(m[4]));
+    if (name) link.name = name;
+  }
+  return link;
 }
 
 /**

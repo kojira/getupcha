@@ -5,7 +5,9 @@ import {
   deriveRoomKeys,
   encodeSecret,
   encryptSignal,
+  cleanRoomName,
   formatRoomFragment,
+  MAX_ROOM_NAME_LENGTH,
   newRoomSecret,
   parseRoomFragment,
   stricterMode,
@@ -90,6 +92,40 @@ describe('room mode in the link', () => {
     expect(stricterMode('named-everyone', 'named-host')).toBe('named-host');
     expect(stricterMode('named-host', 'named-everyone')).toBe('named-host');
     expect(stricterMode('named-everyone', 'named-everyone')).toBe('named-everyone');
+  });
+});
+
+describe('room name in the link', () => {
+  const host = 'cd'.repeat(32);
+  it('round-trips a UTF-8 name compactly as .n=<base64url> after the mode', () => {
+    for (const name of ['金曜夜のおしゃべり 🎙', 'Friday <b>talk</b> & more', 'a.b=c#d']) {
+      const frag = formatRoomFragment({ secret: fixed, hostPubkey: host, mode: 'anonymous', name });
+      expect(frag).toMatch(new RegExp(`\\.${host}\\.m=a\\.n=[A-Za-z0-9_-]+$`));
+      const parsed = parseRoomFragment('#' + frag)!;
+      expect(parsed.name).toBe(name);
+      expect(parsed.mode).toBe('anonymous');
+    }
+  });
+
+  it('old links and links without a name have no name; an empty name adds nothing', () => {
+    expect(parseRoomFragment(`#${encodeSecret(fixed)}.${host}`)?.name).toBeUndefined();
+    expect(parseRoomFragment(`#${encodeSecret(fixed)}.${host}.m=n-h`)?.name).toBeUndefined();
+    expect(formatRoomFragment({ secret: fixed, hostPubkey: host, mode: 'named-host', name: '  ' })).not.toContain('.n=');
+  });
+
+  it('a name that does not decode is ignored; the link still works', () => {
+    const bad = parseRoomFragment(`#${encodeSecret(fixed)}.${host}.m=n-h.n=_w`)!;
+    expect(bad).not.toBeNull();
+    expect(bad.name).toBeUndefined();
+  });
+
+  it('cleanRoomName: one line, no control characters, at most 60 code points', () => {
+    expect(MAX_ROOM_NAME_LENGTH).toBe(60);
+    expect(cleanRoomName('  a\nb\u0007c  ')).toBe('a b c');
+    expect(Array.from(cleanRoomName('あ'.repeat(100))!).length).toBe(60);
+    expect(cleanRoomName(5)).toBeNull();
+    const long = parseRoomFragment('#' + formatRoomFragment({ secret: fixed, hostPubkey: host, mode: 'named-host', name: '🎙'.repeat(80) }))!;
+    expect(Array.from(long.name!).length).toBe(60);
   });
 });
 

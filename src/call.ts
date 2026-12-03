@@ -125,6 +125,8 @@ export interface SelfView {
   mode: RoomMode;
   /** after Start speaking: connecting → live (host link up) or trouble (not after 20 s) */
   stage: StageState;
+  /** the room name ('' = none): from the link, replaced by the host's hello */
+  roomName: string;
 }
 
 export interface FeedStats {
@@ -149,6 +151,8 @@ export interface CallOptions {
   role: 'host' | 'listener';
   /** from the link (listeners) or the create screen (host); fixed for the room */
   mode: RoomMode;
+  /** from the link (listeners) or the create screen (host); the host's hello wins */
+  roomName?: string;
   /** local-only label for a listener who has sent no name, from the first 4 hex of its pubkey */
   anonymousLabel?: (tag: string) => string;
   /** neutral label for an approved person whose name we may not know, e.g. "Listener" */
@@ -229,6 +233,7 @@ export class Call {
   private lastSpeaking = '';
   private lastSpeakingSent = 0;
   private mode: RoomMode;
+  private roomName: string;
   /** anonymous room: we have chatted or raised a hand, so the host may know our name */
   private revealed = false;
   /** when the current "Start speaking" attempt began (or the host link dropped) */
@@ -250,6 +255,7 @@ export class Call {
     this.pubkey = getPublicKey(this.sk);
     this.claim = opts.role;
     this.mode = opts.mode;
+    this.roomName = opts.roomName ?? '';
     this.localStream = opts.localStream;
     this.roster = new Roster(opts.hostPubkey);
     if (this.claim === 'host') {
@@ -294,6 +300,7 @@ export class Call {
       listenerCount: this.isHost ? this.listenerCount() : this.hostListenerCount,
       mode: this.mode,
       stage: this.claim === 'speaker' ? stageState(true, this.hostLinkUp(), this.stageSince, Date.now()) : 'idle',
+      roomName: this.roomName,
     };
   }
 
@@ -364,6 +371,7 @@ export class Call {
         speakers: this.roster.list(),
         listeners: this.listenerCount(),
         mode: this.mode,
+        roomName: this.roomName,
         live: this.liveSpeakers(),
         ...(this.mode === 'named-everyone' ? { people: this.peopleList() } : {}),
         ...extra,
@@ -506,6 +514,8 @@ export class Call {
       // The link and the host should agree; if not, the stricter mode wins.
       if (m.mode !== undefined) this.mode = stricterMode(this.mode, m.mode);
       if (m.live !== undefined) this.hostLive = new Set(m.live);
+      // The host's signed hello is the authority on the room name (the link could have been edited).
+      if (m.roomName !== undefined) this.roomName = m.roomName;
       if (m.people !== undefined && this.mode === 'named-everyone') this.onPeople(m.people);
       if (this.roster.apply(m)) this.onRosterChanged();
       else this.emitSelf();

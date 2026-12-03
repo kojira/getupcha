@@ -339,3 +339,34 @@ test('approve puts the person on stage at once: invited → Connecting… → li
   await expect(maxTile).toHaveAttribute('data-state', 'connected', { timeout: 15_000 });
   await expect(maxTile).toHaveAttribute('data-stage', 'live');
 });
+
+test('room name: in the link, shown before joining and as the title; the host hello wins over an edited link', async ({ browser }) => {
+  const host = await openPage(browser, 'Ren');
+  // No name: the default title.
+  await expect(host.locator('#room-title')).toHaveText(/^(getupcha|ゲラっちゃ)$/);
+  await host.fill('#room-name', '金曜夜 <b>talk</b>');
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+  const invite = host.url();
+  expect(invite).toMatch(/\.m=n-h\.n=[A-Za-z0-9_-]+$/);
+  await expect(host.locator('#room-title')).toHaveText('金曜夜 <b>talk</b>');
+  expect(await host.title()).toContain('金曜夜 <b>talk</b>');
+
+  // The join screen shows it before joining (as text, never HTML).
+  const sue = await openPage(browser, 'Sue', invite);
+  await expect(sue.locator('#room-title')).toHaveText('金曜夜 <b>talk</b>');
+  expect(await sue.locator('#room-title b').count()).toBe(0);
+  expect(await sue.title()).toContain('金曜夜');
+
+  // Someone edits the name in the link: after joining, the host's signed hello wins.
+  const forged = invite.replace(/\.n=[A-Za-z0-9_-]+$/, '.n=' + Buffer.from('Fake room').toString('base64url'));
+  const tim = await openPage(browser, 'Tim', forged);
+  await expect(tim.locator('#room-title')).toHaveText('Fake room');
+  await tim.click('#go');
+  await expect(tim.locator('#room-title')).toHaveText('金曜夜 <b>talk</b>', { timeout: 20_000 });
+  expect(await tim.title()).toContain('金曜夜');
+
+  // Old links without a name: the default title.
+  const old = await openPage(browser, 'Uma', invite.replace(/\.m=n-h\.n=.*$/, ''));
+  await expect(old.locator('#room-title')).toHaveText(/^(getupcha|ゲラっちゃ)$/);
+});
