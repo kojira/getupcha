@@ -8,7 +8,8 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
   `wss://r.kojira.io`, `wss://x.kojira.io`, `wss://n.kojira.io`; change them in
   Settings; NIP-42 AUTH is answered with the throwaway call key). Media
   goes directly between browsers over WebRTC (DTLS-SRTP).
-- No accounts. Each call uses throwaway keys. The room secret lives only in the
+- No account needed (guest is the default). You can optionally log in with
+  **Nostr** or **Bluesky** to show a verified ✓ — see below. Each call uses throwaway keys. The room secret lives only in the
   link's `#fragment`, which browsers never send to a server.
 - No TURN, no SFU, no media servers — ever. If two people cannot reach each
   other directly, the app says so.
@@ -54,6 +55,35 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
    "You're on stage". After about 20 s without a connection it says "Having
    trouble connecting" with **Retry**. **Back to listening** leaves the stage.
 
+**Log in (optional)**
+
+On the start screen, open **Log in with Nostr / Log in with Bluesky** under
+"Join as". Logging in only adds a ✓ next to your name that others check
+themselves; **Guest (name only)** stays the default and anonymous listening
+always works. In an anonymous room your account is shown only when you chat
+or raise your hand, like your name.
+
+- **Nostr, browser extension (NIP-07)**: with nos2x, Alby, etc. installed,
+  press **Use browser extension**. Your extension signs a short binding (never
+  published). Others see ✓ + your short npub and the name/picture from your
+  kind 0 profile on the room relays (if there is none, your typed name).
+- **Nostr, remote signer (NIP-46)**: paste a `bunker://…` URI and press
+  **Connect bunker**, or press **Connect a signer app (QR)** and scan the
+  `nostrconnect://` QR with your signer app (e.g. Amber; it talks over the room
+  relays). The connection stays on this device until **Disconnect**.
+- **Bluesky**: type your handle and press **Log in with Bluesky**; approve on
+  the Bluesky page; you come back to the same room link. A short,
+  non-identifying record is written to your repo while you are in the room
+  and deleted when you leave. Others see ✓ + your handle, display name and
+  avatar.
+- **Log out / Disconnect** forgets the account on this device; the next room
+  is joined as a guest.
+
+Viewing icons and checking Bluesky accounts contacts the image host,
+plc.directory, the account's PDS and public.api.bsky.app, which see your IP
+address. Details and limits: DESIGN.md, "Linked identities". Next:
+Google, Discord, X, GitHub.
+
 Up to about 5 people on stage (they form a full mesh); camera works between
 people on stage only.
 
@@ -63,7 +93,7 @@ people on stage only.
 npm install
 npm run dev        # http://localhost:5173/getupcha/
 npm test           # unit tests (vitest)
-npm run test:e2e   # broadcast, room modes, speaker connecting; headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, room modes, room name, logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
 ```
 

@@ -161,17 +161,127 @@ tile). Then the existing Connecting… → on-stage flow.
 
 ## Identity
 
-- Each participant makes a **throwaway Nostr keypair per call**
-  (`generateSecretKey`), kept only in memory. It signs signalling events and is
+- Each participant makes a **throwaway Nostr keypair per call** (K,
+  `generateSecretKey`), kept only in memory. It signs signalling events and is
   the participant id inside the call. The user never sees it.
-- The display name is typed once and kept in `localStorage`. No accounts.
-- NIP-07 is not used in v1.
+- The display name is typed once and kept in `localStorage`.
+- **Guest (name only) is the default** and always works. Logging in is
+  optional, per device, and only adds a verified ✓ (below).
+
+## Linked identities (v3: Nostr and Bluesky)
+
+`src/identity.ts` (proofs and verification), `src/login.ts` (logins).
+
+**Binding.** A login attaches an `identity` proof that binds K to an account
+for **this room**:
+`{source: 'nostr'|'bluesky', subject: <pubkey hex | DID>, proof, roomTagHash, expiresAt}`.
+
+- `roomTagHash = sha256("getupcha/bind-room" ‖ roomKey)` — a keyed hash of the
+  room key (not the relay `t` tag), so a proof names one room and means
+  nothing without the link.
+- `expiresAt` = now + 12 h (`BINDING_TTL_SEC`); receivers reject expired
+  proofs and ones claiming more than 12 h (+5 min clock slack).
+- The proof travels **exactly where the profile goes** (`profilePlacement`):
+  clear in chat and in host/speaker hellos, sealed to the host in listener
+  hello/raise/lower, and in an anonymous room **not at all until the first
+  chat or raised hand**. A proof without a profile is dropped.
+- Receivers check it themselves and only then set `verified`, `handle`,
+  `source` and the account's name/icon on their copy of the profile
+  (`Profile.verified/handle` from a sender are always dropped). Results are
+  cached per (K, source, subject) (`IdentityVerifier`); failures are retried
+  after 30 s. The UI shows ✓ + handle on stage tiles, chat names (also lines
+  shown before the check finished) and the host's hands list.
+
+**Nostr (NIP-07 or NIP-46).** The account signs a binding event, kind
+`27333`, tags `["k", K]`, `["room", roomTagHash]`, `["expiration", expiresAt]`.
+It is **never published**; it is only sent inside the encrypted room
+messages. Receivers check the event signature (on a fresh copy, not a cached
+"verified" mark), kind, `pubkey == subject`, that `k` is the sender's K, the
+room and the expiry. Signers:
+
+- NIP-07: "Log in with Nostr" → "Use browser extension" when `window.nostr`
+  exists (`getPublicKey`, `signEvent`).
+- NIP-46 (nostr-tools `BunkerSigner`): paste a `bunker://…` URI (its relays
+  are used for the signer traffic), or "Connect a signer app (QR)" which shows
+  a `nostrconnect://` URI/QR over **the room relays only**. The client key and
+  the bunker pointer (with its connection secret) stay in this device's
+  `localStorage` (`getupcha:login`) until **Disconnect**; they are never sent
+  anywhere else. NIP-42 AUTH on the signer relays is answered with the
+  throwaway NIP-46 client key.
+
+The profile (name, picture) is the account's **kind 0**, fetched **only from
+the room relays** (`REQ kinds [0] authors [pubkey] limit 1`, 4 s timeout,
+through the existing relay client, AUTH included). If none is found, the ✓
+shows the short npub next to the typed name.
+
+**Bluesky (atproto OAuth from the browser).** `@atproto/oauth-client-browser`
+(PKCE + DPoP, tokens in the browser's IndexedDB). `client_id` =
+`https://kojira.github.io/getupcha/client-metadata.json` (static file in
+`public/`, served by Pages as `application/json`), `redirect_uris` = the app
+URL, `application_type: web`, `dpop_bound_access_tokens: true`,
+`token_endpoint_auth_method: none`, scope
+`atproto repo:io.github.kojira.getupcha.binding` — the narrowest scope that
+lets us write our one collection (granular scopes; bsky.social accepts it).
+Local development uses atproto's loopback client (`http://127.0.0.1`).
+
+- Login redirect: the room link (`#fragment`) is saved in `sessionStorage`
+  and removed from the address bar **before** leaving, then restored after the
+  callback. The OAuth `state` is a constant; the room secret is never in the
+  state nor in any URL the provider sees. Handle → DID goes through the public
+  AppView (`public.api.bsky.app`).
+- When our name may go out (at once in named rooms; in anonymous rooms at the
+  first chat/raise), we write **one record** in
+  `io.github.kojira.getupcha.binding` with
+  `{key: sha256("getupcha/bind-key" ‖ roomKey ‖ K), room: roomTagHash, expiresAt}`
+  and `rkey` = first 16 hex of `key`, so repeat logins with the same K
+  overwrite. The fields are **blinded with the room key**: someone reading the
+  public repo cannot link the record to K, the relay events or the room
+  without the link. Deleted on leave (best effort); expired leftovers are
+  deleted at the next login use.
+- Proof sent to others: `{did, handle, uri, cid}`. Receivers (no servers of
+  ours): DID doc from `plc.directory` (did:plc) or `https://<host>/.well-known/did.json`
+  (did:web) → PDS (https only) → `com.atproto.repo.getRecord` for our
+  collection/rkey directly from the PDS (public, CORS `*` — checked) → recompute
+  the blinded key for the sender's K and compare key, room and expiry →
+  `app.bsky.actor.getProfile` from `public.api.bsky.app` for displayName,
+  avatar and the handle (the AppView checks handle ↔ DID both ways; if it does
+  not vouch, the DID is shown instead of the claimed handle).
+
+**Icons.** Only `https:` URLs, `<img referrerpolicy="no-referrer">`, fixed
+64 px by CSS, removed on error. *Accepted and documented*: loading an icon
+reveals the **viewer's** IP address to the image host.
+
+### What ✓ means (threat model)
+
+- ✓ = "the account (Nostr key / Bluesky DID) signed or wrote, within the last
+  12 h, that the call key sending these messages speaks for it **in this
+  room**". The name/icon next to it come from that account.
+- Replay: a proof names one K and one room. Copying it into another room, or
+  sending it from another key, fails (other `roomTagHash`, or `k`/blinded key
+  ≠ the sender). Within the same room and 12 h only K's holder can use it
+  (messages must be signed by K).
+- Not covered: someone who controls the account (or the user's Nostr signer /
+  Bluesky PDS) can of course produce proofs; the PDS and AppView are trusted
+  for the Bluesky record and the handle; the room relays are trusted only for
+  *which* kind 0 they return (it is still signature-checked, but a relay may
+  hide a newer one).
+- **Third-party fetches (the only non-relay network calls of the app)**:
+  plc.directory (or the did:web host), the user's PDS and public.api.bsky.app
+  when someone in the room uses Bluesky; the account's image host for icons;
+  and, for the Bluesky user only, the OAuth server. They see the **viewer's
+  IP address** and which DID/handle is looked up (not the room).
+- Residual for Bluesky: the record's **existence and time** are public (the
+  repo/firehose shows that this DID used getupcha around then), even though
+  its content cannot be linked to the room without the link.
+- A logged-in user in an anonymous room is anonymous until the first chat or
+  raise, like any name; after that the host (raise) or everyone (chat) can
+  see the account.
 
 ## Transport (signalling)
 
 - **Ephemeral events**, kind `21333`, tags `[["t", roomTag]]`, content =
   NIP-44(roomKey, JSON message):
-  `{ v:1, type, from, to?, profile: {name, iconUrl?, source?}, role?, ts, … }`
+  `{ v:1, type, from, to?, profile: {name}, identity?, role?, ts, … }`
   with `type` one of `hello`, `offer`, `answer`, `ice`, `bye`, `chat`,
   `raise`, `lower`, `approve`, `revoke`. Extra fields: `link: "mesh"|"feed"`
   (offer/answer/ice), `sealed` (see below), `text` (chat), `speakers` and
@@ -318,7 +428,8 @@ They do not see names, SDP or ICE candidates.
 - Anyone with the link can join and read the signalling. The secret is static
   for the room (no forward secrecy across the room's life, unlike nmesh's
   ratcheting keys) — rooms are meant to be short-lived; make a new call.
-- A participant with the link could impersonate a display name.
+- A guest with the link could impersonate a display name (only ✓ names are
+  checked).
 - Symmetric NAT / strict firewalls on both sides: no connection (by design,
   there is no TURN).
 - Mesh upload cost grows with each speaker; the host's upload grows with each
@@ -337,10 +448,9 @@ Done in v2: chat, raise hand/approve/revoke, host fan-out to listeners,
 listener count and weak-uplink warning, NIP-42 AUTH. v2.1: room visibility
 modes, speaker "connecting" feedback.
 
-- **Linked profiles**: participants are a `Profile {name, iconUrl?, source?,
-  verified?}` carried in the encrypted messages (v2 fills only `name`), so
-  showing a name/icon from Nostr, Bluesky, X, Google, Discord, GitHub… later
-  only needs a proof check that sets `verified` on the receiving side.
+- **More linked accounts**: Google, Discord, X, GitHub (Nostr and Bluesky are
+  done, see "Linked identities"). They need a proof others can check without
+  our servers; open decisions on how they are shown.
 - **Video for listeners**: v2 sends listeners audio only. A camera feed to
   listeners would multiply the host's upload (hundreds of kbps × N).
 - **Beyond host fan-out (only if needed, > ~30 listeners or weak uplinks)**:
@@ -362,6 +472,9 @@ modes, speaker "connecting" feedback.
 - `src/call.ts` – roles, mesh + feed links, Perfect Negotiation, chat, hands,
   feed stats.
 - `src/mixer.ts` – the host's WebAudio mix for listeners.
+- `src/identity.ts` – identity proofs and their verification;
+  `src/login.ts` – Nostr (NIP-07/NIP-46) and Bluesky (OAuth) logins.
+- `public/client-metadata.json` – the Bluesky OAuth client metadata.
 - `src/ui.ts`, `src/i18n.ts`, `src/main.ts` – UI.
 - `test/unit/*` (vitest), `test/e2e/*` (Playwright + in-process relay in
   `test/e2e/relay.ts`, which demands NIP-42 AUTH like `n.kojira.io`).
