@@ -79,21 +79,36 @@ with `textContent` only. The host re-asserts it in its signed hello
 link (someone could have edited the link). Old links, links without `.n=` and
 names that do not decode show the default title.
 
-## Room background (v5)
+## Room background (v5, fit and scrim v7)
 
-The **host** may pick an image as the room background, on the create screen
-(Settings) or during the broadcast (Info sheet). Everyone in the room sees
-it behind the stage and the chat; participants cannot change it.
+The **host** may pick an image as the room background: on the create screen
+(a visible 「背景画像」/"Background" row: thumbnail, Choose, Remove) or during
+the broadcast (an image icon button in the host's controls opens the 「背景」
+bottom sheet: thumbnail, Choose, Remove, fit, focal point, scrim strength;
+every change shows behind the sheet at once and goes out in the next hello).
+Everyone in the room sees it behind the stage and the chat, rendered the same
+way; participants cannot change it.
 
 - **Host side** (`encodeBackground`, `src/background.ts`): only a user-picked
   `image/*` file. It is decoded and re-encoded in the browser with a canvas:
-  fit within 1280 px on the long side, WebP (JPEG where the browser cannot
+  the whole image, never cropped, aspect ratio kept (square stays square),
+  scaled to fit within 1280 px on the long side, WebP (JPEG where the browser cannot
   encode WebP) at quality 0.7, lowering quality (0.6…0.4) and then the size
   (960, 720 px) until it is ≤ 150 KB (`TARGET_BG_BYTES`); if it still exceeds
   512 KB it is refused. Re-encoding drops EXIF/GPS and any other metadata.
-  Then SHA-256 of the bytes.
+  Then SHA-256 of the bytes. While encoding, the host also computes the
+  letterbox colour `fill`: the average of the edge pixels of a 32×32 copy
+  (alpha-weighted), as `#rrggbb`. It is computed on the host, not by each
+  receiver, so everyone uses exactly the same colour.
 - **Announce**: the host's signed hello carries
-  `bg: {hash, size, mime, w, h} | null` (null = no background). It is
+  `bg: {hash, size, mime, w, h, fit, pos, scrim, fill?} | null` (null = no
+  background). `fit` ∈ `cover | contain | stretch | tile`, `pos` ∈
+  `top | center | bottom` (focal point for `cover`), `scrim` ∈
+  `light | medium | strong`, `fill` = `#rrggbb` (lowercase). These view fields
+  are optional: a missing or unknown value means `cover` / `center` /
+  `medium` (and no fill), so announces from older hosts still work and a bad
+  view value never drops the image. Changing only the view keeps the hash:
+  receivers redraw from their verified copy, no new transfer. It is
   authenticated like the roster: only a hello from the pinned host key counts
   (`hostBgAnnounce`); a `bg` field in anyone else's hello is ignored. A
   malformed announce (bad hash, `size` > 512 KB, a type other than
@@ -115,11 +130,23 @@ it behind the stage and the chat; participants cannot change it.
   asks again). It is shown via a `blob:` URL as a CSS background (never
   HTML). Verified images are kept in memory by hash (last 4), so switching
   back, or a listener becoming a speaker (new link), needs no new transfer.
-- **Display**: the image covers the room view (`.room-bg`, `cover`) under a
-  scrim in the theme's surface colour (dark: 78 %, light: 82 % opacity), and
-  the chat area gets a further 50 % surface tint with an 8 px backdrop blur.
-  With `prefers-reduced-transparency: reduce` the scrim is nearly opaque and
-  the blur is off.
+- **Display** (`bgStyle`, `setRoomBackground`): the fixed layer `.room-bg`
+  behind the room view, per the host's `fit`:
+  - `cover` 「切り抜き」: `background-size: cover`, `background-position:
+    center <pos>` (crops; the focal point picks which band stays);
+  - `contain` 「全体を表示」: `contain`, centred, no repeat, the rest filled
+    with `fill` (letterbox);
+  - `stretch` 「引き伸ばし」: `100% 100%` (distorts to the viewport);
+  - `tile` 「並べる」: repeated, each tile a third of the viewport wide
+    (`33.333vw auto`).
+  Over it a scrim in the theme's surface colour whose opacity is the host's
+  `scrim`: light / medium / strong = 25 / 45 / 82 % (light theme), 30 / 50 /
+  78 % (dark theme) — medium is much lighter than v5's 82 / 78 %, so the
+  picture stays recognisable; strong is the old strength. The chat area keeps
+  its own surface tint (light 60 %, dark 55 %) with a 2 px backdrop blur, and
+  names/states on the stage get a soft surface-coloured text shadow. With
+  `prefers-reduced-transparency: reduce` the scrim is 90 % surface whatever
+  the host chose and the chat is opaque.
 - **Privacy**: the background is visible to everyone in the room (everyone
   with the link who joins). Do not pick a picture you would not show to all
   listeners. The host's IP is already known to everyone it sends to; nothing
@@ -373,7 +400,7 @@ reveals the **viewer's** IP address to the image host.
   (offer/answer/ice), `sealed` (see below), `text` (chat), `speakers` and
   `listeners` (host hello), `hand` (listener hello), `retry` (hello: please
   rebuild our link), `mode`, `live`, `people` (host hello, v2.1), `roomName`
-(host hello, v2.3), `bg` (host hello, v5: the room background announce). `profile`
+(host hello, v2.3), `bg` (host hello, v5: the room background announce; v7 adds `fit`, `pos`, `scrim`, `fill`). `profile`
   is optional since v2.1 (see the room visibility mode); chat must have it.
 - `from` must equal the event `pubkey` (the event is signed by that key), and
   the event signature is verified. Messages with `to` set to someone else are

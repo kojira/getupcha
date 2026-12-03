@@ -40,11 +40,16 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
    cryptography against a malicious host: a host cannot see names that were
    never sent, but it can log IP addresses.
 2. Press the **share** icon in the top bar and send the invite link.
-   Optionally pick a **room background** (Settings on the create screen, or
-   the **ⓘ** sheet during the broadcast). It is shrunk in your browser
-   (≤ 1280 px, ~150 KB, metadata removed) and sent directly to everyone in
-   the room — never through the relays. Everyone in the room sees it;
-   **Remove background** clears it for everyone.
+   Optionally pick a **room background**: the **Background** row on the
+   create screen, or the **image** button in your controls during the
+   broadcast. That button's sheet also sets how it is shown — **Crop**
+   (with a focus: upper / middle / lower), **Whole** (letterboxed in the
+   picture's edge colour), **Stretch** or **Tile** — and how strong the
+   overlay is (light / medium / strong); you see each change behind the sheet
+   at once and everyone sees the same. The image is shrunk in your browser
+   (whole image, ≤ 1280 px, ~150 KB, metadata removed) and sent directly to
+   everyone in the room — never through the relays. **Remove background**
+   clears it for everyone.
 3. The **hand** icon in the top bar shows how many hands are raised; it opens
    a sheet where **Approve** puts someone on stage and **Dismiss** lowers the
    hand. The person-remove icon on a speaker's tile sends them back to
