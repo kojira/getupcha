@@ -1,4 +1,4 @@
-# nostr-call design (v2: audio broadcast)
+# getupcha design (v2: audio broadcast)
 
 Browser-to-browser group voice calls (camera optional). No servers of our own:
 static files on GitHub Pages, signalling over public Nostr relays, media over
@@ -17,12 +17,12 @@ sends it straight to each listener. See "Next" for what is still open.
 
 - "New call" makes a random 32-byte **room secret** and a per-call host
   keypair, and puts both in the URL fragment:
-  `https://…/nostr-call/#<base64url secret>.<host pubkey hex>`. Browsers never
+  `https://…/getupcha/#<base64url secret>.<host pubkey hex>`. Browsers never
   send the fragment to a server. The link is the invitation; anyone who has it
   can join. The creator is the **host**; the host's pubkey is pinned by the
   link, so nobody else can claim the host role. (The host's per-call secret key
   is kept in `sessionStorage` so a reload of the host tab stays host.)
-- From the secret (HKDF-SHA256, salt `nostr-call/v1`):
+- From the secret (HKDF-SHA256, salt `nostr-call/v1`, kept from the first project name):
   - `info="tag"` → 16 bytes, hex → **room tag**. Signalling events carry
     `["t", roomTag]` and we subscribe with `#t`. Relays only learn a random
     looking string, not the secret.

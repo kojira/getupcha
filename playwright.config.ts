@@ -6,7 +6,7 @@ export default defineConfig({
   testDir: 'test/e2e',
   timeout: 90_000,
   use: {
-    baseURL: `http://127.0.0.1:${PORT}/nostr-call/`,
+    baseURL: `http://127.0.0.1:${PORT}/getupcha/`,
     launchOptions: {
       args: [
         '--use-fake-ui-for-media-stream',
@@ -19,7 +19,7 @@ export default defineConfig({
   },
   webServer: {
     command: `npx vite --host 127.0.0.1 --port ${PORT} --strictPort`,
-    url: `http://127.0.0.1:${PORT}/nostr-call/`,
+    url: `http://127.0.0.1:${PORT}/getupcha/`,
     reuseExistingServer: false,
   },
 });

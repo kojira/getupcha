@@ -1,6 +1,6 @@
 // Tiny string table: Japanese when the browser prefers it, English otherwise.
 const en = {
-  title: 'Nostr Call',
+  title: 'getupcha',
   tagline: 'Live audio rooms in your browser: one host, a few speakers, many listeners. No accounts, no servers of our own.',
   newCall: 'Start a room (host)',
   joinCall: 'Join and listen',
@@ -88,7 +88,7 @@ const en = {
 };
 
 const ja: typeof en = {
-  title: 'Nostr Call',
+  title: 'ゲラっちゃ',
   tagline: 'ブラウザだけで音声ライブ。ホスト1人、話し手数人、たくさんの聞き手。アカウントも専用サーバーも不要です。',
   newCall: 'ルームを作る（ホスト）',
   joinCall: '参加して聴く',

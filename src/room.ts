@@ -2,6 +2,7 @@
 import * as nip44 from 'nostr-tools/nip44';
 
 export const SIGNAL_KIND = 21333;
+// Protocol constant: kept from the project's first name so existing rooms/links keep working.
 const HKDF_SALT = new TextEncoder().encode('nostr-call/v1');
 
 export interface RoomKeys {

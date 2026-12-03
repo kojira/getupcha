@@ -7,6 +7,7 @@ import { deriveRoomKeys, formatRoomFragment, newRoomSecret, parseRoomFragment, t
 import { MAX_CHAT_LENGTH, type Role } from './signal';
 import { SpeakingMeter } from './speaking';
 
+// localStorage keys keep the first project name so saved names/settings survive the rename.
 const NAME_KEY = 'nostr-call:name';
 const RELAYS_KEY = 'nostr-call:relays';
 const ICE_KEY = 'nostr-call:ice';
