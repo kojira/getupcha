@@ -1168,6 +1168,34 @@ export class Call {
     for (const t of this.localStream?.getAudioTracks() ?? []) t.enabled = !muted;
   }
 
+  /** Our mic is sending: a live, enabled local audio track (the host's silent start track is disabled). */
+  micEnabled(): boolean {
+    return !!this.localStream?.getAudioTracks().some((t) => t.enabled && t.readyState === 'live');
+  }
+
+  /**
+   * Swaps our audio track everywhere it goes: the local stream, every mesh
+   * sender and (host) the listener mix. The host starts with a silent track
+   * and asks for the mic only at the first unmute.
+   */
+  setMicTrack(track: MediaStreamTrack) {
+    const local = this.localStream;
+    if (!local) return;
+    for (const old of local.getAudioTracks()) {
+      if (old === track) continue;
+      local.removeTrack(old);
+      old.stop();
+    }
+    if (!local.getAudioTracks().includes(track)) local.addTrack(track);
+    for (const peer of this.peers.values()) {
+      if (!peer.pc || peer.link !== 'mesh' || peer.pc.connectionState === 'closed') continue;
+      const sender = peer.pc.getSenders().find((s) => s.track?.kind === 'audio');
+      if (sender) void sender.replaceTrack(track).catch(() => {});
+      else peer.pc.addTrack(track, local);
+    }
+    this.mixer?.set('self', track);
+  }
+
   /** Adds or removes our camera track on every mesh link (renegotiates). Listeners never get video. */
   setVideoTrack(track: MediaStreamTrack | null) {
     const local = this.localStream;
