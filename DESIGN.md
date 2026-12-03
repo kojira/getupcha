@@ -29,6 +29,65 @@ sends it straight to each listener. See "Next" for what is still open.
   - `info="enc"` → 32 bytes → **room key**, used directly as a NIP-44 v2
     conversation key. All signalling content is NIP-44 encrypted with it.
 
+## Room visibility mode (v2.1)
+
+Chosen by the host on the create screen and **fixed for the room** (there is
+no UI to change it during a broadcast):
+
+| mode | link | names |
+| --- | --- | --- |
+| Named, host only (default) | `.m=n-h` | each listener's name goes to the host only (sealed, below) |
+| Named, everyone | `.m=n-e` | as above, and the host relays a compact list `people: [[id16, name], …]` in its hello; everyone sees who listens and chat shows "X joined" |
+| Anonymous until posting | `.m=a` | a listener sends **no** name on join; its name first goes out with a chat message (to everyone with the link, like any chat) or a raised hand (to the host only) |
+
+- The mode is in the invite link: `#<secret>.<host pubkey>.m=<a|n-h|n-e>`,
+  so the start screen shows it **before joining**. Old links without `.m=`
+  are Named/host only (closest to v2). An unknown code reads as anonymous.
+- The host re-asserts the mode in its signed hello (`mode`). If link and
+  hello ever disagree, the client uses the **stricter** one
+  (anonymous > named-host > named-everyone) and shows that one.
+- The join screen and the room show a badge plus a sentence ("In this room,
+  the host can see your name." / "…everyone in the room…" / "Nobody sees your
+  name until you chat or raise your hand.") and, in every mode, "The host can
+  see your network address (IP address), because audio is sent directly."
+- Where the profile goes (`profilePlacement` in `src/signal.ts`): chat always
+  carries it in the room layer; host and speakers (on stage) always do; a
+  listener's hello/lower carry it only **sealed to the host** (pairKey,
+  like SDP), and not at all in an anonymous room until the listener has
+  chatted or raised a hand; `raise` always carries it sealed; listener
+  offer/answer/ice/bye never carry it. So in named rooms other listeners no
+  longer learn a listener's name from the room layer (v2 sent it in clear).
+- An anonymous listener gets a **local-only** label "Listener #a1b2" (first
+  4 hex of its throwaway pubkey) for disambiguation; the host's card shows
+  "N anonymous listeners" plus the names it has been sent.
+- **Enforcement is client-side by design.** A host (or a modified host
+  client) cannot see a name that was never sent — that is the point of the
+  anonymous mode. But nothing stops a listener's own modified client from
+  sending its name, and a malicious host can still log listeners' IP
+  addresses (it must have them to send audio directly), timing, and anything
+  posted in chat. In named/everyone, everyone trusts the host's list.
+
+## Speaker "connecting" feedback (v2.1)
+
+`SelfView.stage` after **Start speaking** (`stageState`):
+
+- `idle` — not speaking;
+- `connecting` — mic on, our mesh link to the host is not connected yet. The
+  button turns into a disabled "Connecting…" with a CSS spinner;
+- `live` — the mesh link to the host is connected, so our audio reaches the
+  host and its mix: "You're on stage", the button disappears;
+- `trouble` — still not connected 20 s (`STAGE_TROUBLE_MS`) after Start
+  speaking (or after the host link dropped): "Having trouble connecting" +
+  **Retry**, which rebuilds every mesh link that is not up (the existing
+  per-peer retry) and restarts the 20 s clock.
+
+Others: the host and speakers see the new speaker's tile as "Connecting…"
+with a spinner from their own mesh link state. Listeners have no link to the
+speaker, so the host's hello carries `live` (speakers whose mesh link with the
+host is connected; sent soon after any change) and the tile shows
+"Connecting…" until the speaker is in it. The host's mix only gets a speaker's
+track when its mesh audio arrives, so nothing changes for listeners before.
+
 ## Roles
 
 - `host` (room creator; pubkey pinned in the link), `speaker`, `listener`.
@@ -74,7 +133,8 @@ sends it straight to each listener. See "Next" for what is still open.
   `raise`, `lower`, `approve`, `revoke`. Extra fields: `link: "mesh"|"feed"`
   (offer/answer/ice), `sealed` (see below), `text` (chat), `speakers` and
   `listeners` (host hello), `hand` (listener hello), `retry` (hello: please
-  rebuild our link).
+  rebuild our link), `mode`, `live`, `people` (host hello, v2.1). `profile`
+  is optional since v2.1 (see the room visibility mode); chat must have it.
 - `from` must equal the event `pubkey` (the event is signed by that key), and
   the event signature is verified. Messages with `to` set to someone else are
   ignored — except `approve`/`revoke`, where `to` names the subject and
@@ -202,7 +262,9 @@ IP is visible to the host only. Speaking: also to the other speakers."
 
 - Listeners: only the host's feed link; SDP/ICE sealed to the host.
 - Speakers: mesh links with the host and the other speakers.
-- Chat, names and hands are visible to everyone with the link (room key).
+- Chat is visible to everyone with the link (room key). Listener names
+  reach the host only (sealed), or everyone in a Named/everyone room, or
+  nobody until they post in an anonymous room. Hands go to the host only.
 
 Relays see: the room tag, per-call pubkeys, timing, sizes and the client IP.
 They do not see names, SDP or ICE candidates.
@@ -228,7 +290,8 @@ They do not see names, SDP or ICE candidates.
 ## Next
 
 Done in v2: chat, raise hand/approve/revoke, host fan-out to listeners,
-listener count and weak-uplink warning, NIP-42 AUTH.
+listener count and weak-uplink warning, NIP-42 AUTH. v2.1: room visibility
+modes, speaker "connecting" feedback.
 
 - **Linked profiles**: participants are a `Profile {name, iconUrl?, source?,
   verified?}` carried in the encrypted messages (v2 fills only `name`), so

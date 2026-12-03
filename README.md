@@ -24,8 +24,18 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
 
 **Host**
 
-1. Open the page, type your name, press **Start a room (host)**. Allow the
-   microphone.
+1. Open the page, type your name, choose **who sees names** (fixed for the
+   room), press **Start a room (host)**. Allow the microphone.
+   - **Named – the host sees names** (default): listeners' names reach you only.
+   - **Named – everyone sees the list**: everyone sees who is listening, and
+     chat shows "X joined".
+   - **Anonymous until posting**: nobody's name is sent until they chat or
+     raise a hand; you see "N anonymous listeners".
+   The mode is in the invite link (`….m=n-h` / `m=n-e` / `m=a`), so listeners
+   see it before joining. In every mode the host can see listeners' IP
+   addresses (audio goes directly). The modes are enforced by the app, not by
+   cryptography against a malicious host: a host cannot see names that were
+   never sent, but it can log IP addresses.
 2. Press **Copy invite link** and share it.
 3. Raised hands appear under **Raised hands**: **Approve** puts someone on
    stage, **Dismiss** lowers the hand. **Remove** on a speaker's tile sends
@@ -39,7 +49,9 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
 2. Chat at the bottom (only messages sent after you joined; nothing is saved).
 3. Press **✋ Raise hand** to ask to speak. When the host approves, you get
    "You can speak now": press **Start speaking** and allow the microphone.
-   **Back to listening** leaves the stage.
+   The button shows "Connecting…" until your audio reaches the host, then
+   "You're on stage". After about 20 s without a connection it says "Having
+   trouble connecting" with **Retry**. **Back to listening** leaves the stage.
 
 Up to about 5 people on stage (they form a full mesh); camera works between
 people on stage only.
@@ -50,7 +62,7 @@ people on stage only.
 npm install
 npm run dev        # http://localhost:5173/nostr-call/
 npm test           # unit tests (vitest)
-npm run test:e2e   # host + speaker + 3 listeners, headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, room modes, speaker connecting; headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
 ```
 
