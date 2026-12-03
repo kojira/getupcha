@@ -88,6 +88,37 @@ host is connected; sent soon after any change) and the tile shows
 "Connecting…" until the speaker is in it. The host's mix only gets a speaker's
 track when its mesh audio arrives, so nothing changes for listeners before.
 
+### Stage member states (v2.2)
+
+The stage shows the host plus **everyone the host approved**, from the moment
+the approve is sent (host) or received (everyone else), not only people who
+already claim `speaker`. Each stage member has `PeerView.stage`
+(`stageMemberState`):
+
+- `invited` — in the host-signed roster, not claiming speaker yet (has not
+  tapped Start speaking). Host tile: "Approved — waiting for them to start" /
+  「許可しました・話しはじめるのを待っています」 with **Remove**; everyone else:
+  "Joining the stage…" / 「壇上に上がる準備中…」. After 60 s
+  (`INVITE_STALE_MS`) the host's tile says "Not started yet" /
+  「まだ話しはじめていません」; nothing automatic happens, Remove still revokes.
+- `connecting` — claims speaker, audio not through yet: the existing
+  "Connecting…" spinner (own mesh link state, or the host's `live` list for
+  listeners).
+- `live` — connected.
+
+Listeners only hello the host, so others usually have no peer entry for an
+invited listener. They render a **placeholder tile** from the roster alone
+(no new wire field: invited = roster minus whoever claims speaker). Its label
+is the name only if the room mode already tells it to them (named/everyone:
+the host's `people` list); otherwise the neutral 「リスナー」/"Listener". In
+named/host-only and anonymous rooms no name leaks. Once the person starts
+speaking their (public, speaker) hello replaces the placeholder.
+
+The approved person's own view: the "You can speak now" toast, a pulsing
+**Start speaking** button, and their own pending tile on the stage ("Tap
+'Start speaking' to go on stage", with a second Start speaking button on the
+tile). Then the existing Connecting… → on-stage flow.
+
 ## Roles
 
 - `host` (room creator; pubkey pinned in the link), `speaker`, `listener`.
