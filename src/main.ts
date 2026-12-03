@@ -161,6 +161,13 @@ interface Sheet {
  * An M3 modal bottom sheet: scrim, drag handle (drag down to close), title,
  * close button. Hidden (not just off screen) while closed.
  */
+/** Footer link to the source code (start and leave screens; also in the room's info sheet). */
+const SOURCE_URL = 'https://github.com/kojira/getupcha';
+function sourceLink(): HTMLElement {
+  const a = el('a', { href: SOURCE_URL, target: '_blank', rel: 'noopener noreferrer', className: 'source-link', textContent: t.sourceCode });
+  return el('footer', { className: 'app-footer', id: 'app-footer' }, a);
+}
+
 function makeSheet(id: string, title: string, ...content: (Node | string)[]): Sheet {
   const body = el('div', { className: 'sheet-body' }, ...content);
   const closeBtn = iconButton('close', t.close, { id: `${id}-close` });
@@ -249,7 +256,6 @@ function identityPanel(onChange: () => void): { root: HTMLElement; useAccount():
         onChange();
       };
       root.append(el('label', { className: 'radio' }, acct, t.joinAsAccount(loginLabel(login))), el('div', { className: 'row' }, out));
-      if (login.method === 'bluesky') root.append(el('p', { className: 'muted small', textContent: t.blueskyRecordNote }));
     } else {
       // Nostr
       const nostrBox = el('div', { className: 'login-box' }, el('h3', { textContent: t.loginNostr }));
@@ -332,7 +338,6 @@ function identityPanel(onChange: () => void): { root: HTMLElement; useAccount():
         { className: 'login-box' },
         el('h3', { textContent: t.loginBluesky }),
         el('div', { className: 'row' }, handle, bsky),
-        el('p', { className: 'muted small', textContent: t.blueskyRecordNote }),
       );
       root.append(
         el(
@@ -413,6 +418,7 @@ function showStart(link: RoomLink | null, error?: string) {
       errorBox,
       go,
     ),
+    sourceLink(),
     info.root,
     settings.root,
   );
@@ -650,6 +656,7 @@ function showCall(s: CallSetup) {
     el('p', { className: 'body-small muted', id: 'chat-note', textContent: t.chatNote }),
     el('p', { className: 'body-small muted', textContent: t.privacy }),
     relayLine,
+    sourceLink(),
   );
   const infoBtn = iconButton('info', t.info, { id: 'info-button' });
   infoBtn.onclick = () => infoSheet.open();
@@ -1238,6 +1245,7 @@ function showCall(s: CallSetup) {
         el('p', { className: 'body-medium', textContent: t.leftCall }),
         Object.assign(el('button', { className: 'btn filled wide', type: 'button', textContent: t.backHome }), { onclick: () => showStart(null) }),
       ),
+      sourceLink(),
     );
   };
   addEventListener('pagehide', doLeave);

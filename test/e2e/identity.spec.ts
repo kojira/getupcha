@@ -250,7 +250,7 @@ test('Bluesky (stubbed OAuth, mocked plc/PDS/AppView): others see ✓ + handle, 
   await alice.click('#login-bluesky');
   await expect(alice.locator('#join-account')).toBeChecked();
   await expect(alice.locator('#identity')).toContainText('@alice.test');
-  await expect(alice.locator('#identity')).toContainText(/non-identifying record|個人を特定しない/);
+  await expect(alice.locator('#identity')).not.toContainText(/non-identifying record|個人を特定しない|✓/);
   await alice.click('#go');
   await expect.poll(() => links(alice), { timeout: 30_000 }).toEqual({ Host: 'feed:connected' });
   // Anonymous room: nothing written before the first chat/raise.

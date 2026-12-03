@@ -341,3 +341,9 @@ button.pulse { animation: pulse 1.4s ease-in-out infinite; box-shadow: 0 0 0 0 v
   .tiles { --avatar: 96px; }
   .tiles[data-count='1'] { --avatar: min(200px, 30dvh); }
 }
+
+/* Source code link: a quiet footer under the start/leave screens (and in the room's info sheet). */
+.app-footer { margin-top: var(--sp-4); padding: 0 calc(var(--sp-4) + var(--safe-r)) 0 calc(var(--sp-4) + var(--safe-l)); text-align: center; }
+.sheet .app-footer { margin-top: var(--sp-4); padding: 0; text-align: left; }
+.source-link { color: var(--md-primary); font-size: 0.875rem; line-height: 1.25rem; text-decoration: none; padding: var(--sp-2) var(--sp-3); border-radius: 999px; display: inline-flex; min-height: 48px; align-items: center; }
+.source-link:hover, .source-link:focus-visible { text-decoration: underline; }

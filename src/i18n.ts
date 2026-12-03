@@ -89,7 +89,7 @@ const en = {
   roomNamePlaceholder: 'e.g. Friday night talk',
   joinAs: 'Join as',
   joinAsGuest: 'Guest (name only)',
-  joinAsAccount: (label: string) => `My account ${label} (✓ shown to others)`,
+  joinAsAccount: (label: string) => `My account ${label}`,
   loginOptional: 'Logging in is optional. Guests and anonymous listening always work.',
   loginNostr: 'Log in with Nostr',
   loginNostrExtension: 'Use browser extension (NIP-07)',
@@ -98,9 +98,8 @@ const en = {
   loginNostrConnect: 'Connect a signer app (QR)',
   nostrConnectHint: 'Scan or open this link in your Nostr signer app. It talks to the signer over the room relays only.',
   loginBluesky: 'Log in with Bluesky',
+  sourceCode: 'Source code (GitHub)',
   blueskyHandlePlaceholder: 'your-handle.bsky.social',
-  blueskyRecordNote:
-    'A short, non-identifying record is written to your Bluesky repo during the room and deleted when you leave.',
   identityNote:
     "Others check your account themselves. Account icons load from the account's image host, which sees the viewer's IP address. Bluesky checks also contact plc.directory, your PDS and public.api.bsky.app.",
   loggedInAs: (label: string) => `Logged in: ${label}`,
@@ -209,7 +208,7 @@ const ja: typeof en = {
   roomNamePlaceholder: '例：金曜夜のおしゃべり',
   joinAs: '参加のしかた',
   joinAsGuest: 'ゲスト（名前だけ）',
-  joinAsAccount: (label: string) => `自分のアカウント ${label}（✓ が表示されます）`,
+  joinAsAccount: (label: string) => `自分のアカウント ${label}`,
   loginOptional: 'ログインは任意です。ゲストや匿名でいつでも参加できます。',
   loginNostr: 'Nostr でログイン',
   loginNostrExtension: 'ブラウザ拡張（NIP-07）を使う',
@@ -218,8 +217,8 @@ const ja: typeof en = {
   loginNostrConnect: '署名アプリで接続（QR）',
   nostrConnectHint: 'Nostr の署名アプリでこの QR を読むか、リンクを開いてください。署名アプリとはこのルームのリレーだけで通信します。',
   loginBluesky: 'Bluesky でログイン',
+  sourceCode: 'ソースコード（GitHub）',
   blueskyHandlePlaceholder: 'your-handle.bsky.social',
-  blueskyRecordNote: 'ルームにいる間、個人を特定しない短いレコードを Bluesky のリポジトリに書き込み、退出時に削除します。',
   identityNote:
     '他の参加者があなたのアカウントを自分で確認します。アカウントのアイコンは画像のサーバーから読み込まれ、見る人の IP アドレスがそのサーバーに伝わります。Bluesky の確認では plc.directory、あなたの PDS、public.api.bsky.app にも問い合わせます。',
   loggedInAs: (label: string) => `ログイン中：${label}`,
