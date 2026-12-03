@@ -122,6 +122,10 @@ test('Nostr (NIP-07): others see ✓, the npub and the kind 0 name/icon from the
   const img = tile.locator('img.avatar-img');
   await expect(img).toHaveAttribute('src', 'https://img.example/alice.png');
   await expect(img).toHaveAttribute('referrerpolicy', 'no-referrer');
+  // Alice's own tile shows her account icon and ✓ too (her own proof, checked locally).
+  const own = alice.locator('#local-tile');
+  await expect(own.locator('img.avatar-img')).toHaveAttribute('src', 'https://img.example/alice.png', { timeout: 15_000 });
+  await expect(own.locator('.verified')).toContainText(shortNpub);
   // Bob (listener) sees Alice on stage with ✓ too (speakers' hellos are public).
   await expect(bob.locator(`.tile[data-pubkey="${alicePk}"] .verified`)).toContainText(shortNpub, { timeout: 20_000 });
 

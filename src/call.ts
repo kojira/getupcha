@@ -364,7 +364,29 @@ export class Call {
   /** Attach (or clear) our identity proof; it goes out with the profile from the next message on. */
   setIdentity(p: IdentityProof | null) {
     this.identity = p;
+    this.selfVerified = null;
     this.helloSoon();
+    // Our own tile shows the account's name/icon too: check our own proof the
+    // same way the others do (same cache, same rules), then re-render.
+    if (p) {
+      void this.verifier.verify(p, this.pubkey).then((v) => {
+        if (this.left || this.identity !== p || !v) return;
+        this.selfVerified = v;
+        this.emitSelf();
+        this.emit();
+      });
+    }
+  }
+
+  private selfVerified: VerifiedIdentity | null = null;
+
+  /** Our own profile as the others will show it once they checked our proof (typed name until then). */
+  selfProfile(typed: Profile): Profile {
+    const v = this.selfVerified;
+    if (!v || v.expiresAt * 1000 <= Date.now()) return typed;
+    const out: Profile = { name: v.name ?? typed.name, source: v.source, verified: true, handle: v.handle };
+    if (v.iconUrl) out.iconUrl = v.iconUrl;
+    return out;
   }
 
   /** The profile as we show it: typed name, or the account's name/icon once we verified its proof. */

@@ -716,7 +716,8 @@ function showCall(s: CallSetup) {
     local.root.dataset.state = localState;
     local.stateEl.textContent =
       localState === 'connecting' ? t.connecting : localState === 'failed' ? t.stageTrouble : localState === 'invited' ? t.tapToGoOnStage : '';
-    setTileName(local, `${s.name} (${t.you}${speaking ? ' · ' + roleLabel(self.role) : ''})`);
+    const mine = call.selfProfile({ name: s.name });
+    setTileName(local, `${mine.name} (${t.you}${speaking ? ' · ' + roleLabel(self.role) : ''})`, mine);
     listenerCount.textContent = t.listening(self.listenerCount);
     if (!isHost && self.handRaised) status.textContent = t.handRaised;
     render(call.peerViews());
