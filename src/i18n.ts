@@ -117,7 +117,7 @@ const en = {
   micIsOff: 'Microphone off',
   info: 'Info',
   close: 'Close',
-  chatUnread: (n: number) => (n ? `Chat (${n} unread)` : 'Chat'),
+  newMessages: 'New messages ↓',
   handsCount: (n: number) => (n ? `Raised hands (${n})` : 'Raised hands'),
   modeDetails: (badge: string) => `Who sees names: ${badge}`,
 };
@@ -239,7 +239,7 @@ const ja: typeof en = {
   micIsOff: 'マイクはオフです',
   info: '情報',
   close: '閉じる',
-  chatUnread: (n: number) => (n ? `チャット（未読 ${n} 件）` : 'チャット'),
+  newMessages: '新しいメッセージ ↓',
   handsCount: (n: number) => (n ? `挙手（${n} 件）` : '挙手'),
   modeDetails: (badge: string) => `名前の見え方：${badge}`,
 };

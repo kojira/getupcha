@@ -405,16 +405,26 @@ link that is not up (and at once on `connectionState === 'failed'`):
   icon button has `aria-label` + `title` from i18n.
 - The room is one screen (no page scroll at 390×844): a top bar (room name,
   listener count, mode icon, hands with a count (host), share (host), ⓘ),
-  the stage, and a bottom bar (chat, hand / Start speaking, camera, mic,
-  leave). Long texts (share hint, mode sentence, IP note, chat note, logged-in
-  line, audience, upload, relays) live in the **Info** bottom sheet; chat and
-  raised hands are bottom sheets too (drag handle, scrim, Esc). The last 3
-  chat lines float over the stage; the chat icon shows an unread count.
+  the **stage at the top** (compact, at most 45% of the height; a solo
+  member is a larger avatar, centred horizontally but still at the top), the
+  **chat inline** in all the space between the stage and the bottom bar, and
+  a bottom bar (hand / Start speaking, camera, mic, leave). The chat log is
+  always visible and only it scrolls (normal touch scrolling); the input sits
+  just above the bottom bar. New lines (incoming, our own, system lines)
+  scroll it to the bottom after the DOM update (`requestAnimationFrame`) while
+  the reader is within 80 px of the bottom; scrolled further up, the position
+  is kept and a 「新しいメッセージ ↓」 / "New messages ↓" pill appears (tap =
+  scroll down); back at the bottom, auto-scroll resumes. Our own message
+  always scrolls to it. No chat sheet, overlay or unread badge. The room's
+  height follows `visualViewport` (iOS keyboard), so the input stays visible.
+  Long texts (share hint, mode sentence, IP note, chat note, logged-in line,
+  audience, upload, relays) live in the **Info** bottom sheet; raised hands
+  are a bottom sheet too (drag handle, scrim, Esc).
   Errors are snackbars; persistent warnings are one-line chips.
 - Stage member: the round avatar (speaking ring, status dot, muted badge),
   then below it the name (one line), role chips and ✓ + handle, then the
   connection state. Nothing covers the avatar. A solo member is large and
-  centred. Video tiles show the video first (the self view mirrored), with
+  centred horizontally, at the top. Video tiles show the video first (the self view mirrored), with
   the label at the bottom edge over a scrim; a solo video fills the stage,
   with 2+ members videos take two columns and the others shrink to circles.
   Tapping a video toggles an in-page full screen.

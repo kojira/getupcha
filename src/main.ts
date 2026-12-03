@@ -632,6 +632,31 @@ function setBadge(button: HTMLElement, n: number) {
   b.textContent = n > 99 ? '99+' : String(n);
 }
 
+/**
+ * The room is exactly the visible area: on iOS the keyboard shrinks the
+ * visual viewport but not `100dvh`, so follow `visualViewport` (height and
+ * the offset iOS scrolls the page by) to keep the chat input above the keyboard.
+ */
+let viewportHooked = false;
+function fitVisualViewport() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const fit = () => {
+    if (!app.classList.contains('room-view')) {
+      app.style.removeProperty('--room-h');
+      return;
+    }
+    app.style.setProperty('--room-h', `${Math.round(vv.height)}px`);
+    if (vv.offsetTop > 0 || scrollY > 0) scrollTo(0, 0);
+  };
+  if (!viewportHooked) {
+    viewportHooked = true;
+    vv.addEventListener('resize', fit);
+    vv.addEventListener('scroll', fit);
+  }
+  fit();
+}
+
 function showCall(s: CallSetup) {
   app.replaceChildren();
   app.className = 'room-view';
@@ -711,31 +736,44 @@ function showCall(s: CallSetup) {
   const handsButton = iconButton('back_hand', t.hands, { id: 'hands-button', hidden: !isHost });
   handsButton.onclick = () => handsSheet.open();
 
-  // Chat: a sheet behind the chat icon (unread badge) and the latest lines over the stage.
+  // Chat: inline under the stage, always visible; the log scrolls by itself (the page never does).
   const chatLog = el('ol', { className: 'chat-log', id: 'chat-log' });
-  const chatOverlay = el('ol', { className: 'chat-overlay', id: 'chat-overlay' });
-  chatOverlay.setAttribute('aria-hidden', 'true');
+  chatLog.dataset.empty = t.chatNote;
+  chatLog.setAttribute('aria-live', 'polite');
+  const newMessages = el('button', { className: 'btn tonal small new-messages', id: 'new-messages', type: 'button', textContent: t.newMessages, hidden: true });
   const chatInput = el('input', { id: 'chat-input', placeholder: t.chatPlaceholder, maxLength: MAX_CHAT_LENGTH, autocomplete: 'off' });
   chatInput.setAttribute('aria-label', t.chatPlaceholder);
   const chatSend = iconButton('send', t.send, { id: 'chat-send', className: 'filled' });
   chatSend.type = 'submit';
   const chatHint = el('p', { className: 'body-small muted', id: 'chat-hint', hidden: true });
   const chatForm = el('form', { className: 'chat-form' }, chatInput, chatSend);
-  const chatSheet = makeSheet('chat-sheet', t.chat, chatLog, chatHint, chatForm);
-  chatSheet.root.classList.add('chat-sheet-host');
-  const chatButton = iconButton('chat', t.chat, { id: 'chat-button' });
-  let unread = 0;
-  chatButton.onclick = () => chatSheet.open();
-  chatSheet.onToggle = (open) => {
-    if (open) {
-      unread = 0;
-      setBadge(chatButton, 0);
-      setLabel(chatButton, t.chatUnread(0));
+  const chatSection = el('section', { className: 'chat', id: 'chat' }, el('div', { className: 'chat-log-wrap' }, chatLog, newMessages), chatHint, chatForm);
+  chatSection.setAttribute('aria-label', t.chat);
+  /**
+   * Auto-scroll: new lines scroll the log to the bottom (after the DOM
+   * update) while the reader is at the bottom; once they scroll up more
+   * than CHAT_STICK_PX, their position is kept and the pill says there is
+   * more. Back at the bottom (or tapping the pill) it sticks again.
+   */
+  const CHAT_STICK_PX = 80;
+  let chatStick = true;
+  const chatNearBottom = () => chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight <= CHAT_STICK_PX;
+  const scrollChatToBottom = () => {
+    chatStick = true;
+    newMessages.hidden = true;
+    requestAnimationFrame(() => {
       chatLog.scrollTop = chatLog.scrollHeight;
-      chatInput.focus({ preventScroll: true });
-    }
-    chatOverlay.hidden = open;
+    });
   };
+  chatLog.addEventListener('scroll', () => {
+    chatStick = chatNearBottom();
+    if (chatStick) newMessages.hidden = true;
+  });
+  // The keyboard or a stage change resizes the log: stay at the bottom if we were.
+  new ResizeObserver(() => {
+    if (chatStick) chatLog.scrollTop = chatLog.scrollHeight;
+  }).observe(chatLog);
+  newMessages.onclick = scrollChatToBottom;
 
   // Controls (bottom bar).
   const hand = iconButton('back_hand', t.raiseHand, { id: 'hand', hidden: isHost });
@@ -761,15 +799,15 @@ function showCall(s: CallSetup) {
       { className: 'stage', id: 'stage' },
       el('div', { className: 'stage-top' }, status, stageStatus, stageRetry, tapListen, notices),
       tiles,
-      chatOverlay,
     ),
+    chatSection,
     feedAudio,
-    el('nav', { className: 'controls', id: 'controls' }, chatButton, hand, stopSpeak, startSpeak, camera, mute, leave),
+    el('nav', { className: 'controls', id: 'controls' }, hand, stopSpeak, startSpeak, camera, mute, leave),
     toast,
     infoSheet.root,
     handsSheet.root,
-    chatSheet.root,
   );
+  fitVisualViewport();
 
   let localStream = s.localStream;
   const local = makeTile(s.name, true);
@@ -1100,20 +1138,13 @@ function showCall(s: CallSetup) {
     appendChatLine(li);
   }
 
-  /** Adds a line to the log, mirrors it into the overlay (last 3) and counts it as unread while the sheet is closed. */
+  /** Adds a line to the log; follows it if the reader is at the bottom (always for our own), else shows the pill. */
   function appendChatLine(li: HTMLLIElement) {
+    const stick = chatStick || chatNearBottom() || li.classList.contains('mine');
     chatLog.append(li);
     while (chatLog.children.length > 200) chatLog.firstElementChild!.remove();
-    chatLog.scrollTop = chatLog.scrollHeight;
-    const copy = li.cloneNode(true) as HTMLLIElement;
-    copy.removeAttribute('data-from');
-    chatOverlay.append(copy);
-    while (chatOverlay.children.length > 3) chatOverlay.firstElementChild!.remove();
-    if (!chatSheet.isOpen() && !li.classList.contains('mine')) {
-      unread++;
-      setBadge(chatButton, unread);
-      setLabel(chatButton, t.chatUnread(unread));
-    }
+    if (stick) scrollChatToBottom();
+    else newMessages.hidden = false;
   }
 
   function renderChatName(who: HTMLElement, name: string, role: Role, verified?: Profile) {
