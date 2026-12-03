@@ -71,7 +71,13 @@ call (host + speakers in a small full mesh). See "Next" below.
   creates its connection when the offer arrives.
 - Later renegotiation (camera on/off) may come from either side, so we use
   **Perfect Negotiation**: the larger pubkey is the "polite" peer.
-- Trickle ICE over the same channel. Candidates that arrive before the remote
+- Trickle ICE over the same channel, batched (candidates gathered within
+  250 ms go in one event) because public relays rate-limit bursts.
+- Lost messages: an offerer resends an unanswered offer after 12 s; a
+  non-offerer that has had no offer sends a directed `hello` to nudge the
+  offerer. A rejected offer from a rebuilt peer resets our side.
+- A relay that answers `OK false` with a rate-limit reason gets no events from
+  us for 60 s (the other relays carry the signalling). Candidates that arrive before the remote
   description (relays may reorder) are queued.
 - `bye` on leave/page hide. Peers silent for 30 s are dropped.
 - **No TURN**: public STUN only (`stun.l.google.com:19302`,
