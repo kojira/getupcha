@@ -84,3 +84,24 @@ test('three browsers form a voice mesh over a local relay', async ({ browser }) 
   await expect.poll(() => connectedPeers(host), { timeout: 15_000 }).toEqual({ connected: 1, withAudio: 1 });
   await expect.poll(() => connectedPeers(bob), { timeout: 15_000 }).toEqual({ connected: 1, withAudio: 1 });
 });
+
+test('a pair with no direct path shows "Couldn\'t connect"', async ({ browser }) => {
+  const host = await openPage(browser, 'Dave');
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+  // Simulate a network with no direct path: this page may only use relay
+  // candidates, and there is no TURN server, so ICE can never succeed.
+  const blocked = await openPage(browser, 'Erin', host.url());
+  await blocked.evaluate(() => {
+    const Orig = RTCPeerConnection;
+    (window as any).RTCPeerConnection = function (cfg: RTCConfiguration) {
+      return new Orig({ ...cfg, iceTransportPolicy: 'relay' });
+    };
+    (window as any).RTCPeerConnection.prototype = Orig.prototype;
+  });
+  await blocked.click('#go');
+  const banner = /Couldn't connect to (Erin|Dave) \(no direct path\)|さんとつながりませんでした/;
+  await expect(host.locator('.banner.error')).toHaveText(banner, { timeout: 60_000 });
+  await expect(blocked.locator('.banner.error')).toHaveText(banner, { timeout: 60_000 });
+  await expect(host.locator('.tile[data-state="failed"] .retry')).toBeVisible();
+});
