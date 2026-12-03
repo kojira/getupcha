@@ -174,6 +174,10 @@ export class Call {
       if (role !== peer.role) {
         peer.role = role;
         this.updateMeshLink(peer);
+      } else if (m.to === this.pubkey && peer.state !== 'connected' && isOfferer(this.pubkey, peer.pubkey)) {
+        // The other side pressed Retry: rebuild the link from our side.
+        this.closePc(peer);
+        this.createPc(peer);
       }
       this.emit();
       return;
@@ -347,7 +351,7 @@ export class Call {
     if (!peer) return;
     this.closePc(peer);
     if (isOfferer(this.pubkey, peer.pubkey)) this.createPc(peer);
-    else this.sendHello();
+    else this.send({ type: 'hello', to: peer.pubkey, role: this.opts.role });
     this.emit();
   }
 
