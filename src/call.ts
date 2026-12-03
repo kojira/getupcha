@@ -11,6 +11,7 @@ import {
   hostBgAnnounce,
   parseBgControl,
   sameBg,
+  bgKey,
   type BgAnnounce,
   type BgImage,
 } from './background';
@@ -314,6 +315,8 @@ export class Call {
   private bgAssembler: BgAssembler | null = null;
   private bgLastWant = 0;
   private bgShown: string | null = null;
+  private bgShownKey: string | null = null;
+  private bgShownAnnounce: BgAnnounce | null = null;
 
   constructor(private opts: CallOptions, private events: CallEvents) {
     this.sk = opts.secretKey ?? generateSecretKey();
@@ -1123,10 +1126,10 @@ export class Call {
     if (dc.readyState === 'open' && !this.isHost) this.requestBg(true);
   }
 
-  /** Host: set (or clear with null) the room background; announced in the next hello. */
+  /** Host: set (or clear with null) the room background, or change how it is shown; announced in the next hello. */
   setBackground(img: BgImage | null) {
     if (!this.isHost) return;
-    if ((this.bg?.announce.hash ?? null) === (img?.announce.hash ?? null)) return;
+    if (bgKey(this.bg?.announce) === bgKey(img?.announce)) return;
     this.bg = img;
     if (img) this.cacheBg(img.announce.hash, img.bytes);
     this.showBg(img);
@@ -1136,6 +1139,11 @@ export class Call {
   /** The hash of the background we show (for the E2E test and debugging); null = none. */
   backgroundHash(): string | null {
     return this.bgShown;
+  }
+
+  /** The announce of the background we show, view included (for the E2E test and debugging); null = none. */
+  backgroundView(): BgAnnounce | null {
+    return this.bgShownAnnounce;
   }
 
   /** Host: send the current background to one peer that asked for it, in chunks, with flow control. */
@@ -1150,7 +1158,8 @@ export class Call {
     if (peer.bgSends >= MAX_BG_SENDS_PER_PEER) return;
     peer.bgSends++;
     peer.bgSending = true;
-    const current = () => peer.bgDc === dc && dc.readyState === 'open' && this.bg === img && !this.left;
+    // A view change (same image) does not stop the transfer.
+    const current = () => peer.bgDc === dc && dc.readyState === 'open' && this.bg?.announce.hash === hash && !this.left;
     try {
       dc.send(JSON.stringify({ bgStart: { hash, size: img.bytes.length } }));
       for (const chunk of chunkBytes(img.bytes)) {
@@ -1165,11 +1174,15 @@ export class Call {
     }
   }
 
-  /** Others: the host's signed hello says which background (or none) the room has. */
+  /** Others: the host's signed hello says which background (or none) the room has, and how to show it. */
   private onBgAnnounce(bg: BgAnnounce | null) {
     if (this.isHost) return;
     if (this.bgAnnounce !== undefined && sameBg(this.bgAnnounce, bg)) {
-      // Same as before; still missing (lost transfer)? Ask again now and then.
+      // Same image; the host may have changed the fit or the scrim.
+      this.bgAnnounce = bg;
+      const cached = bg && this.bgCache.get(bg.hash);
+      if (bg && cached) this.showBg({ announce: bg, bytes: cached });
+      // Still missing (lost transfer)? Ask again now and then.
       this.requestBg(false);
       return;
     }
@@ -1218,7 +1231,8 @@ export class Call {
     // A corrupted or forged image is dropped; the next hello asks again.
     if (!bytes || this.left) return;
     this.cacheBg(a.announce.hash, bytes);
-    if (this.bgAnnounce?.hash === a.announce.hash) this.showBg({ announce: a.announce, bytes });
+    // Shown with the latest announce (the view may have changed during the transfer).
+    if (this.bgAnnounce?.hash === a.announce.hash) this.showBg({ announce: this.bgAnnounce, bytes });
   }
 
   private cacheBg(hash: string, bytes: Uint8Array) {
@@ -1228,9 +1242,11 @@ export class Call {
   }
 
   private showBg(img: BgImage | null) {
-    const hash = img?.announce.hash ?? null;
-    if (hash === this.bgShown) return;
-    this.bgShown = hash;
+    const key = bgKey(img?.announce);
+    if (key === this.bgShownKey) return;
+    this.bgShownKey = key;
+    this.bgShown = img?.announce.hash ?? null;
+    this.bgShownAnnounce = img?.announce ?? null;
     if (!this.left) this.events.onBackground?.(img);
   }
 

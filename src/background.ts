@@ -3,8 +3,26 @@
 // with the host, in chunks, and are shown only after the SHA-256 matches.
 // Nothing goes through the relays except the small announce.
 
+/** How the image fills the room: crop to cover, show whole (letterboxed), stretch, or repeat. */
+export type BgFit = 'cover' | 'contain' | 'stretch' | 'tile';
+/** Focal point for `cover`. */
+export type BgPos = 'top' | 'center' | 'bottom';
+/** Strength of the theme-coloured scrim over the image. */
+export type BgScrim = 'light' | 'medium' | 'strong';
+export const BG_FITS: readonly BgFit[] = ['cover', 'contain', 'stretch', 'tile'];
+export const BG_POSITIONS: readonly BgPos[] = ['top', 'center', 'bottom'];
+export const BG_SCRIMS: readonly BgScrim[] = ['light', 'medium', 'strong'];
+
+/** How the host wants everyone to render the image (part of the announce). */
+export interface BgView {
+  fit: BgFit;
+  pos: BgPos;
+  scrim: BgScrim;
+}
+export const DEFAULT_BG_VIEW: BgView = { fit: 'cover', pos: 'center', scrim: 'medium' };
+
 /** What the host's hello says about the background; null = none. */
-export interface BgAnnounce {
+export interface BgAnnounce extends BgView {
   /** SHA-256 of the image bytes, hex */
   hash: string;
   /** bytes */
@@ -12,6 +30,8 @@ export interface BgAnnounce {
   mime: BgMime;
   w: number;
   h: number;
+  /** letterbox colour for `contain` (#rrggbb): the average of the image's edge pixels, computed by the host when encoding */
+  fill?: string;
 }
 
 export type BgMime = 'image/webp' | 'image/jpeg';
@@ -30,6 +50,11 @@ export const BG_CHANNEL = 'bg';
 export const MAX_BG_SENDS_PER_PEER = 5;
 const MAX_SIDE_ANNOUNCED = 8192;
 const HEX64 = /^[0-9a-f]{64}$/;
+const HEX_COLOUR = /^#[0-9a-f]{6}$/;
+
+function pick<T extends string>(x: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof x === 'string' && (allowed as readonly string[]).includes(x) ? (x as T) : fallback;
+}
 
 /**
  * Validates an announce from a decrypted hello. Returns the announce, null
@@ -38,13 +63,75 @@ const HEX64 = /^[0-9a-f]{64}$/;
 export function parseBgAnnounce(x: unknown): BgAnnounce | null | undefined {
   if (x === null) return null;
   if (!x || typeof x !== 'object') return undefined;
-  const { hash, size, mime, w, h } = x as Record<string, unknown>;
+  const { hash, size, mime, w, h, fit, pos, scrim, fill } = x as Record<string, unknown>;
   if (typeof hash !== 'string' || !HEX64.test(hash)) return undefined;
   if (!Number.isInteger(size) || (size as number) < 1 || (size as number) > MAX_BG_BYTES) return undefined;
   if (typeof mime !== 'string' || !MIMES.has(mime)) return undefined;
   const side = (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= MAX_SIDE_ANNOUNCED;
   if (!side(w) || !side(h)) return undefined;
-  return { hash, size: size as number, mime: mime as BgMime, w: w as number, h: h as number };
+  // The view fields are optional (older hosts send none); missing or unknown values fall back to the defaults.
+  return {
+    hash,
+    size: size as number,
+    mime: mime as BgMime,
+    w: w as number,
+    h: h as number,
+    fit: pick(fit, BG_FITS, DEFAULT_BG_VIEW.fit),
+    pos: pick(pos, BG_POSITIONS, DEFAULT_BG_VIEW.pos),
+    scrim: pick(scrim, BG_SCRIMS, DEFAULT_BG_VIEW.scrim),
+    ...(typeof fill === 'string' && HEX_COLOUR.test(fill) ? { fill } : {}),
+  };
+}
+
+/** Everything that changes what is shown (image and view); equal keys = nothing to redraw. */
+export function bgKey(a: BgAnnounce | null | undefined): string | null {
+  return a ? [a.hash, a.fit, a.pos, a.scrim, a.fill ?? ''].join('|') : null;
+}
+
+/** The same announce for the same image, with another view. */
+export function withBgView(img: BgImage, view: Partial<BgView>): BgImage {
+  return { bytes: img.bytes, announce: { ...img.announce, ...view } };
+}
+
+/** CSS for a background layer showing `a`. `tileSize` is the tile width for `tile` (a third of the viewport in the room). */
+export function bgStyle(a: BgView & { fill?: string }, tileSize = '33.333vw'): { backgroundSize: string; backgroundPosition: string; backgroundRepeat: string; backgroundColor: string } {
+  switch (a.fit) {
+    case 'contain':
+      return { backgroundSize: 'contain', backgroundPosition: 'center', backgroundRepeat: 'no-repeat', backgroundColor: a.fill ?? '' };
+    case 'stretch':
+      return { backgroundSize: '100% 100%', backgroundPosition: 'center', backgroundRepeat: 'no-repeat', backgroundColor: '' };
+    case 'tile':
+      return { backgroundSize: `${tileSize} auto`, backgroundPosition: 'center', backgroundRepeat: 'repeat', backgroundColor: '' };
+    default:
+      return { backgroundSize: 'cover', backgroundPosition: `center ${a.pos}`, backgroundRepeat: 'no-repeat', backgroundColor: '' };
+  }
+}
+
+/**
+ * The average colour of the outermost pixels of an RGBA image (#rrggbb), used
+ * as the letterbox fill for `contain`; undefined if the edge is transparent.
+ */
+export function edgeColour(data: Uint8ClampedArray | Uint8Array, w: number, h: number): string | undefined {
+  let r = 0, g = 0, b = 0, n = 0;
+  const add = (x: number, y: number) => {
+    const i = (y * w + x) * 4;
+    const a = data[i + 3] / 255;
+    r += data[i] * a;
+    g += data[i + 1] * a;
+    b += data[i + 2] * a;
+    n += a;
+  };
+  for (let x = 0; x < w; x++) {
+    add(x, 0);
+    if (h > 1) add(x, h - 1);
+  }
+  for (let y = 1; y < h - 1; y++) {
+    add(0, y);
+    if (w > 1) add(w - 1, y);
+  }
+  if (n < 1) return undefined;
+  const hex = (v: number) => Math.round(v / n).toString(16).padStart(2, '0');
+  return `#${hex(r)}${hex(g)}${hex(b)}`;
 }
 
 /**
@@ -57,6 +144,7 @@ export function hostBgAnnounce(m: { type: string; from: string; bg?: BgAnnounce 
   return m.bg;
 }
 
+/** Same image (the view may differ). */
 export function sameBg(a: BgAnnounce | null | undefined, b: BgAnnounce | null | undefined): boolean {
   return (a?.hash ?? null) === (b?.hash ?? null);
 }
@@ -153,20 +241,30 @@ export interface BgImage {
   bytes: Uint8Array;
 }
 
-export async function bgImageFromBytes(bytes: Uint8Array, mime: BgMime, w: number, h: number): Promise<BgImage> {
-  return { bytes, announce: { hash: await sha256Hex(bytes), size: bytes.length, mime, w, h } };
+export async function bgImageFromBytes(bytes: Uint8Array, mime: BgMime, w: number, h: number, fill?: string, view: BgView = DEFAULT_BG_VIEW): Promise<BgImage> {
+  return { bytes, announce: { hash: await sha256Hex(bytes), size: bytes.length, mime, w, h, ...view, ...(fill ? { fill } : {}) } };
 }
 
 /**
- * Host: re-encodes a picked image in the browser (canvas): fits it within
- * BG_MAX_SIDE, WebP (JPEG where WebP encoding is missing), lowering quality
+ * Host: re-encodes a picked image in the browser (canvas): scales the whole
+ * image (never cropped, aspect ratio kept) to fit within BG_MAX_SIDE, WebP (JPEG where WebP encoding is missing), lowering quality
  * and then size until it is under TARGET_BG_BYTES. Re-encoding drops EXIF
  * and any other metadata. Throws 'not-image' / 'too-big' / decoding errors.
  */
-export async function encodeBackground(file: Blob): Promise<BgImage> {
+export async function encodeBackground(file: Blob, view: BgView = DEFAULT_BG_VIEW): Promise<BgImage> {
   if (!file.type.startsWith('image/')) throw new Error('not-image');
   const bitmap = await createImageBitmap(file);
   try {
+    // The letterbox colour for `contain`, from a small copy of the image.
+    const small = document.createElement('canvas');
+    small.width = small.height = 32;
+    const sctx = small.getContext('2d')!;
+    sctx.drawImage(bitmap, 0, 0, 32, 32);
+    const fill = edgeColour(sctx.getImageData(0, 0, 32, 32).data, 32, 32);
+    const finish = async (blob: Blob, w: number, h: number): Promise<BgImage> => {
+      const mime: BgMime = blob.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+      return bgImageFromBytes(new Uint8Array(await blob.arrayBuffer()), mime, w, h, fill, view);
+    };
     let best: { blob: Blob; w: number; h: number } | null = null;
     for (const side of [BG_MAX_SIDE, 960, 720]) {
       const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
@@ -189,11 +287,6 @@ export async function encodeBackground(file: Blob): Promise<BgImage> {
   } finally {
     bitmap.close();
   }
-}
-
-async function finish(blob: Blob, w: number, h: number): Promise<BgImage> {
-  const mime: BgMime = blob.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
-  return bgImageFromBytes(new Uint8Array(await blob.arrayBuffer()), mime, w, h);
 }
 
 function toBlob(canvas: HTMLCanvasElement, type: string, quality: number): Promise<Blob | null> {

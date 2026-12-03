@@ -4,7 +4,10 @@ import {
   BgAssembler,
   MAX_BG_BYTES,
   bgImageFromBytes,
+  bgKey,
+  bgStyle,
   chunkBytes,
+  edgeColour,
   hostBgAnnounce,
   parseBgAnnounce,
   parseBgControl,
@@ -87,11 +90,51 @@ describe('background chunks', () => {
 });
 
 describe('background announce', () => {
+  // An announce from a host before fit/pos/scrim/fill existed.
   const good = { hash: 'c'.repeat(64), size: 1234, mime: 'image/webp', w: 1280, h: 720 };
+  const goodParsed = { ...good, fit: 'cover', pos: 'center', scrim: 'medium' };
 
   it('parses a valid announce and null (no background)', () => {
-    expect(parseBgAnnounce(good)).toEqual(good);
+    expect(parseBgAnnounce(good)).toEqual(goodParsed);
     expect(parseBgAnnounce(null)).toBeNull();
+  });
+
+  it('parses fit, focal point, scrim and letterbox fill', () => {
+    const full = { ...good, fit: 'contain', pos: 'top', scrim: 'light', fill: '#a0b1c2' };
+    expect(parseBgAnnounce(full)).toEqual(full);
+    for (const fit of ['cover', 'contain', 'stretch', 'tile']) expect(parseBgAnnounce({ ...good, fit })!.fit).toBe(fit);
+    for (const pos of ['top', 'center', 'bottom']) expect(parseBgAnnounce({ ...good, pos })!.pos).toBe(pos);
+    for (const scrim of ['light', 'medium', 'strong']) expect(parseBgAnnounce({ ...good, scrim })!.scrim).toBe(scrim);
+  });
+
+  it('back-compat: a missing fit/pos/scrim means cover / center / medium, and no fill', () => {
+    const a = parseBgAnnounce(good)!;
+    expect([a.fit, a.pos, a.scrim]).toEqual(['cover', 'center', 'medium']);
+    expect('fill' in a).toBe(false);
+  });
+
+  it('invalid view values are ignored (defaults), the image is kept', () => {
+    const a = parseBgAnnounce({ ...good, fit: 'zoom', pos: 42, scrim: 'none', fill: 'red' })!;
+    expect(a).toEqual(goodParsed);
+    expect(parseBgAnnounce({ ...good, fill: '#ABCDEF' })!.fill).toBeUndefined(); // lowercase hex only
+    expect(parseBgAnnounce({ ...good, fill: '#abc' })!.fill).toBeUndefined();
+    expect(parseBgAnnounce({ ...good, fill: 'url(x)' })!.fill).toBeUndefined();
+    expect(parseBgAnnounce({ ...good, fit: { x: 1 } })!.fit).toBe('cover');
+  });
+
+  it('parseSignal keeps fit/pos/scrim/fill on the host hello', () => {
+    const bg = { ...good, fit: 'tile', pos: 'bottom', scrim: 'strong', fill: '#000000' };
+    expect(parseSignal(JSON.stringify({ v: 1, type: 'hello', from: HOST, ts: Date.now(), role: 'host', bg }), HOST)!.bg).toEqual(bg);
+    const odd = parseSignal(JSON.stringify({ v: 1, type: 'hello', from: HOST, ts: Date.now(), role: 'host', bg: { ...good, fit: 'x' } }), HOST)!;
+    expect(odd.bg).toEqual(goodParsed);
+  });
+
+  it('a view change is a new key (redraw) but the same image (no new transfer)', () => {
+    const a = parseBgAnnounce(good)!;
+    const b = { ...a, fit: 'tile' as const };
+    expect(bgKey(a)).not.toBe(bgKey(b));
+    expect(bgKey(a)).toBe(bgKey(parseBgAnnounce(good)));
+    expect(bgKey(null)).toBeNull();
   });
 
   it('ignores malformed announces: bad hash, too large, other types, odd sizes', () => {
@@ -108,7 +151,7 @@ describe('background announce', () => {
 
   it('parseSignal keeps a valid announce on hello, drops a malformed one (not the hello) and any on other types', () => {
     const hello = (bg: unknown, from = HOST, type = 'hello') => JSON.stringify({ v: 1, type, from, ts: Date.now(), role: 'host', bg, ...(type === 'chat' ? { text: 'hi', profile: { name: 'x' } } : {}) });
-    expect(parseSignal(hello(good), HOST)!.bg).toEqual(good);
+    expect(parseSignal(hello(good), HOST)!.bg).toEqual(goodParsed);
     expect(parseSignal(hello(null), HOST)!.bg).toBeNull();
     const bad = parseSignal(hello({ ...good, size: 10 ** 9 }), HOST)!;
     expect(bad).not.toBeNull();
@@ -119,7 +162,7 @@ describe('background announce', () => {
   it('only the host’s own hello counts: a forged announce from anyone else is ignored', () => {
     // A listener (or a forger) sends a hello with a bg field, signed by its own key.
     const forged = parseSignal(JSON.stringify({ v: 1, type: 'hello', from: OTHER, ts: Date.now(), role: 'host', bg: good }), OTHER)!;
-    expect(forged.bg).toEqual(good);
+    expect(forged.bg).toEqual(goodParsed);
     expect(hostBgAnnounce(forged, HOST)).toBeUndefined();
     // Claiming to be the host with another key fails earlier: `from` must be the signer.
     expect(parseSignal(JSON.stringify({ v: 1, type: 'hello', from: HOST, ts: Date.now(), bg: good }), OTHER)).toBeNull();
@@ -136,5 +179,33 @@ describe('background announce', () => {
     expect(parseBgControl(JSON.stringify({ bgStart: { hash: good.hash, size: MAX_BG_BYTES + 1 } }))).toBeNull();
     expect(parseBgControl('{"bgWant":"zz"}')).toBeNull();
     expect(parseBgControl('not json')).toBeNull();
+  });
+});
+
+describe('background view', () => {
+  it('maps each fit to CSS that every participant applies the same way', () => {
+    expect(bgStyle({ fit: 'cover', pos: 'top', scrim: 'medium' })).toMatchObject({ backgroundSize: 'cover', backgroundPosition: 'center top', backgroundRepeat: 'no-repeat' });
+    expect(bgStyle({ fit: 'contain', pos: 'center', scrim: 'light', fill: '#112233' })).toMatchObject({ backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundColor: '#112233' });
+    expect(bgStyle({ fit: 'stretch', pos: 'center', scrim: 'light' })).toMatchObject({ backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat' });
+    expect(bgStyle({ fit: 'tile', pos: 'center', scrim: 'light' })).toMatchObject({ backgroundSize: '33.333vw auto', backgroundRepeat: 'repeat' });
+  });
+
+  it('edge colour: the average of the outermost pixels, ignoring the inside', () => {
+    const w = 4, h = 4;
+    const d = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const edge = x === 0 || y === 0 || x === w - 1 || y === h - 1;
+        d.set(edge ? [0x20, 0x40, 0x80, 255] : [255, 255, 255, 255], i);
+      }
+    expect(edgeColour(d, w, h)).toBe('#204080');
+    expect(edgeColour(new Uint8ClampedArray(w * h * 4), w, h)).toBeUndefined(); // fully transparent
+  });
+
+  it('bgImageFromBytes carries the view and the fill', async () => {
+    const { announce } = await bgImageFromBytes(bytes(100), 'image/webp', 10, 10, '#010203', { fit: 'contain', pos: 'center', scrim: 'light' });
+    expect(parseBgAnnounce(announce)).toEqual(announce);
+    expect(announce.fill).toBe('#010203');
   });
 });
