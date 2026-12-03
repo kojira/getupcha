@@ -71,6 +71,12 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
 Light and dark; it follows your system by default. The theme icon in the top
 bar cycles system → light → dark and is remembered on this device.
 
+**Home**
+
+The round logo at the top left goes back to the top page (in a room it asks
+before leaving). If a broadcast has ended, or its host has not started it yet,
+the room says so after about 20 s with **Back to top** and **Keep waiting**.
+
 **Log in (optional)**
 
 On the start screen, open **Log in with Nostr / Log in with Bluesky** under
@@ -109,8 +115,9 @@ people on stage only.
 npm install
 npm run dev        # http://localhost:5173/getupcha/
 npm test           # unit tests (vitest)
-npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, room background, logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background, logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
+node scripts/render-icons.mjs  # re-render favicon/app icons from src/logo.ts
 ```
 
 See [DESIGN.md](DESIGN.md) for the design and what comes next.

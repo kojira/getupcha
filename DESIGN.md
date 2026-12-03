@@ -139,6 +139,28 @@ in both schemes: body and secondary text, chat names, chips, the verified
 badge, warnings and error chips, dialogs — and, with a background image, over
 black/white/saturated images through the scrim.
 
+## App mark and the way home (v6)
+
+The mark (`src/logo.ts`) matches the OG image: a round purple→mint gradient
+disc with a raised hand inside a mint ring (the speaking ring). It sits at the
+left of every top bar (start screen, room, after leaving), 36 px in a 48 px
+target, labelled "Home"/「トップへ」. It goes to the top page: the start
+screen in create mode with no room in the address bar (`history.replaceState`).
+In a room it first asks (the M3 confirm dialog, "Leave and go to the top
+page?") and then does the normal leave. `public/favicon.svg`,
+`apple-touch-icon.png` (180) and `icon-192/512.png` are rendered from the same
+SVG by `scripts/render-icons.mjs` (Playwright chromium, not shipped); a minimal
+`manifest.webmanifest` lists them (start_url `/getupcha/`, standalone).
+
+**Ended broadcasts.** Listeners and speakers (not the host) see "This
+broadcast has ended or hasn't started yet" with **Back to top** (filled) and
+**Keep waiting** (text) when no host hello has arrived for `hostGoneMs`
+(20 s) since joining or since Keep waiting, and at once when a host they had
+leaves (its bye, or the 30 s hello timeout). The host appearing clears it.
+The join screen of a link does not contact relays before Join, so an old link
+is only recognised after Join; the logo there always leads home. Tests shorten
+`hostGoneMs` via localStorage `nostr-call:timeouts`.
+
 ## Speaker "connecting" feedback (v2.1)
 
 `SelfView.stage` after **Start speaking** (`stageState`):
@@ -611,6 +633,7 @@ modes, speaker "connecting" feedback.
 - `src/identity.ts` – identity proofs and their verification;
   `src/login.ts` – Nostr (NIP-07/NIP-46) and Bluesky (OAuth) logins.
 - `public/client-metadata.json` – the Bluesky OAuth client metadata.
+- `src/logo.ts` – the app mark (top bar, favicon/app icons via `scripts/render-icons.mjs`).
 - `src/main.ts`, `src/i18n.ts`, `src/icons.ts` + `src/icon-paths.ts` (Material Symbols), `src/style.css` – UI.
 - `test/unit/*` (vitest), `test/e2e/*` (Playwright + in-process relay in
   `test/e2e/relay.ts`, which demands NIP-42 AUTH like `n.kojira.io`).

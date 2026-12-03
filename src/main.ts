@@ -996,7 +996,7 @@ function showCall(s: CallSetup) {
   let hostGoneTimer: ReturnType<typeof setTimeout> | null = null;
   const setHostEnded = (on: boolean) => {
     hostEnded.hidden = !on;
-    if (on) status.hidden = true;
+    if (on) status.hidden = tapListen.hidden = true;
     else if (status.textContent) status.hidden = false;
   };
   const armHostGone = () => {
