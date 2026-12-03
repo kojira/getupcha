@@ -40,16 +40,21 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
    cryptography against a malicious host: a host cannot see names that were
    never sent, but it can log IP addresses.
 2. Press the **share** icon in the top bar and send the invite link.
-   Optionally pick a **room background**: the **Background** row on the
-   create screen, or the **image** button in your controls during the
-   broadcast. That button's sheet also sets how it is shown — **Crop**
-   (with a focus: upper / middle / lower), **Whole** (letterboxed in the
-   picture's edge colour), **Stretch** or **Tile** — and how strong the
-   overlay is (light / medium / strong); you see each change behind the sheet
-   at once and everyone sees the same. The image is shrunk in your browser
-   (whole image, ≤ 1280 px, ~150 KB, metadata removed) and sent directly to
-   everyone in the room — never through the relays. **Remove background**
-   clears it for everyone.
+   Optionally pick a **room background**: **Set background** on the create
+   screen, or the **image** button in your controls during the broadcast —
+   both open the same sheet. After choosing a picture you **crop** it first
+   (drag the frame or its corners; Free / Screen / 1:1 / 16:9 / 9:16;
+   Reset = the whole picture); **Crop** re-crops later without choosing
+   again. Then pick how the cropped picture is shown — **Show it whole (keep
+   ratio)** (letterboxed in its edge colour), **Fill the screen (keep
+   ratio)** (with a focus: upper / middle / lower), **Stretch** or **Tile**
+   (small / medium / large) — and how strong the overlay is (light / medium /
+   strong). On the create screen a small preview shows how the room will
+   look; in the room you see each change behind the sheet at once, and
+   everyone sees the same. Only the cropped part is shrunk in your browser
+   (≤ 1280 px, ~150 KB, metadata removed) and sent directly to everyone in
+   the room — never through the relays; the original stays on your device.
+   **Remove background** clears it for everyone.
 3. The **hand** icon in the top bar shows how many hands are raised; it opens
    a sheet where **Approve** puts someone on stage and **Dismiss** lowers the
    hand. The person-remove icon on a speaker's tile sends them back to
@@ -120,7 +125,7 @@ people on stage only.
 npm install
 npm run dev        # http://localhost:5173/getupcha/
 npm test           # unit tests (vitest)
-npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background, logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
 node scripts/render-icons.mjs  # re-render favicon/app icons from src/logo.ts
 ```

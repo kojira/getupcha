@@ -79,36 +79,53 @@ with `textContent` only. The host re-asserts it in its signed hello
 link (someone could have edited the link). Old links, links without `.n=` and
 names that do not decode show the default title.
 
-## Room background (v5, fit and scrim v7)
+## Room background (v5, fit and scrim v7, crop and tile size v8)
 
-The **host** may pick an image as the room background: on the create screen
-(a visible 「背景画像」/"Background" row: Choose; once picked, a thumbnail,
-Remove and the "everyone sees it" note — compact so the screen still fits a
-phone) or during
-the broadcast (an image icon button in the host's controls opens the 「背景」
-bottom sheet: thumbnail, Choose, Remove, fit, focal point, scrim strength;
-every change shows behind the sheet at once and goes out in the next hello).
+The **host** may pick an image as the room background, on the create screen
+or during the broadcast. Both places open the **same** 「背景」 bottom sheet
+(`backgroundSheet`, `src/main.ts`): thumbnail, 画像を選ぶ/Choose,
+切り抜く/Crop, 背景を外す/Remove, fit, focal point (for 画面いっぱい), tile
+size (for 並べる) and scrim strength. On the create screen it is opened from a
+compact 「背景画像」 row (a small thumbnail once picked + 背景を設定/"Set
+background"), so the screen still fits a phone; the sheet there also shows a
+phone-shaped preview of the room look (the background with its fit and scrim,
+a fake stage and chat). In the room the real room behind the sheet is the
+preview: every change shows at once and goes out in the next hello.
 Everyone in the room sees it behind the stage and the chat, rendered the same
 way; participants cannot change it.
 
+- **Crop first** (`cropEditor`, `src/crop.ts`): picking a file opens the crop
+  editor, a full-screen dialog showing the original image with a crop frame
+  (drag the frame to move it, a corner to resize it — 32 px hit areas — with
+  mouse or touch; arrow keys move it, Shift+arrows resize it). Aspect presets
+  自由 / 画面の比率 (the current viewport) / 1:1 / 16:9 / 9:16 and リセット
+  (the whole image). Cancel after a new pick keeps the whole image; 適用/Apply
+  encodes the crop. The original file and the last crop and preset stay in the
+  host's memory only (never sent, gone when the tab closes), so 切り抜く
+  re-crops without picking again.
 - **Host side** (`encodeBackground`, `src/background.ts`): only a user-picked
   `image/*` file. It is decoded and re-encoded in the browser with a canvas:
-  the whole image, never cropped, aspect ratio kept (square stays square),
-  scaled to fit within 1280 px on the long side, WebP (JPEG where the browser cannot
+  **only the crop rectangle** (original pixels, rounded to whole pixels; the
+  whole image if none) is drawn, aspect ratio kept, scaled down (never up) to
+  fit within 1280 px on the long side, WebP (JPEG where the browser cannot
   encode WebP) at quality 0.7, lowering quality (0.6…0.4) and then the size
   (960, 720 px) until it is ≤ 150 KB (`TARGET_BG_BYTES`); if it still exceeds
   512 KB it is refused. Re-encoding drops EXIF/GPS and any other metadata.
-  Then SHA-256 of the bytes. While encoding, the host also computes the
-  letterbox colour `fill`: the average of the edge pixels of a 32×32 copy
-  (alpha-weighted), as `#rrggbb`. It is computed on the host, not by each
+  Then SHA-256 of the bytes. **Receivers only ever get the cropped image**;
+  `w`/`h` in the announce are its size. A new crop = new bytes = a new hash
+  and a new transfer; a change of fit, focal point, tile size or scrim keeps
+  the bytes and the hash. While encoding, the host also computes the
+  letterbox colour `fill`: the average of the edge pixels of a 32×32 copy of
+  the crop (alpha-weighted), as `#rrggbb`. It is computed on the host, not by each
   receiver, so everyone uses exactly the same colour.
 - **Announce**: the host's signed hello carries
-  `bg: {hash, size, mime, w, h, fit, pos, scrim, fill?} | null` (null = no
+  `bg: {hash, size, mime, w, h, fit, pos, scrim, tile, fill?} | null` (null = no
   background). `fit` ∈ `cover | contain | stretch | tile`, `pos` ∈
   `top | center | bottom` (focal point for `cover`), `scrim` ∈
-  `light | medium | strong`, `fill` = `#rrggbb` (lowercase). These view fields
+  `light | medium | strong`, `tile` ∈ `small | medium | large` (v8, tile
+  width for `tile`), `fill` = `#rrggbb` (lowercase). These view fields
   are optional: a missing or unknown value means `cover` / `center` /
-  `medium` (and no fill), so announces from older hosts still work and a bad
+  `medium` / `medium` (and no fill), so announces from older hosts still work and a bad
   view value never drops the image. Changing only the view keeps the hash:
   receivers redraw from their verified copy, no new transfer. It is
   authenticated like the roster: only a hello from the pinned host key counts
@@ -134,13 +151,20 @@ way; participants cannot change it.
   back, or a listener becoming a speaker (new link), needs no new transfer.
 - **Display** (`bgStyle`, `setRoomBackground`): the fixed layer `.room-bg`
   behind the room view, per the host's `fit`:
-  - `cover` 「切り抜き」: `background-size: cover`, `background-position:
-    center <pos>` (crops; the focal point picks which band stays);
-  - `contain` 「全体を表示」: `contain`, centred, no repeat, the rest filled
-    with `fill` (letterbox);
+  behind the room view, per the host's `fit`, always applied to the
+  (cropped) image everyone received (the wire values are unchanged since v7;
+  only the labels changed in v8):
+  - `contain` 「全体を表示（比率そのまま）」/"Show it whole (keep ratio)":
+    `contain`, centred, no repeat, the rest filled with `fill` (letterbox);
+  - `cover` 「画面いっぱい（比率そのまま）」/"Fill the screen (keep ratio)":
+    `background-size: cover`, `background-position: center <pos>` (the part
+    that does not fit the screen's shape is hidden; the focal point 上/中央/下
+    picks which band stays). This was labelled 「切り抜き」 before v8 — the real
+    crop is now the crop editor;
   - `stretch` 「引き伸ばし」: `100% 100%` (distorts to the viewport);
-  - `tile` 「並べる」: repeated, each tile a third of the viewport wide
-    (`33.333vw auto`).
+  - `tile` 「並べる」: repeated, each tile 20 / 33.333 / 50 % of the viewport
+    width for `tile` = small / medium / large (`20vw auto` …; the create
+    screen's preview frame uses the same share of its own width).
   Over it a scrim in the theme's surface colour whose opacity is the host's
   `scrim`: light / medium / strong = 25 / 45 / 82 % (light theme), 30 / 50 /
   78 % (dark theme) — medium is much lighter than v5's 82 / 78 %, so the
@@ -402,7 +426,7 @@ reveals the **viewer's** IP address to the image host.
   (offer/answer/ice), `sealed` (see below), `text` (chat), `speakers` and
   `listeners` (host hello), `hand` (listener hello), `retry` (hello: please
   rebuild our link), `mode`, `live`, `people` (host hello, v2.1), `roomName`
-(host hello, v2.3), `bg` (host hello, v5: the room background announce; v7 adds `fit`, `pos`, `scrim`, `fill`). `profile`
+(host hello, v2.3), `bg` (host hello, v5: the room background announce; v7 adds `fit`, `pos`, `scrim`, `fill`; v8 adds `tile`). `profile`
   is optional since v2.1 (see the room visibility mode); chat must have it.
 - `from` must equal the event `pubkey` (the event is signed by that key), and
   the event signature is verified. Messages with `to` set to someone else are
@@ -657,7 +681,8 @@ modes, speaker "connecting" feedback.
 - `src/call.ts` – roles, mesh + feed links, Perfect Negotiation, chat, hands,
   feed stats.
 - `src/mixer.ts` – the host's WebAudio mix for listeners.
-- `src/background.ts` – the room background: re-encoding, announce parsing,
+- `src/crop.ts` – crop rectangle math for the background crop editor (clamp, move, resize, aspect presets, reset).
+- `src/background.ts` – the room background: re-encoding (of the crop), announce parsing,
   chunks, reassembly and hash check; `src/theme.ts` – light/dark theme.
 - `src/identity.ts` – identity proofs and their verification;
   `src/login.ts` – Nostr (NIP-07/NIP-46) and Bluesky (OAuth) logins.
