@@ -79,6 +79,66 @@ with `textContent` only. The host re-asserts it in its signed hello
 link (someone could have edited the link). Old links, links without `.n=` and
 names that do not decode show the default title.
 
+## Room background (v5)
+
+The **host** may pick an image as the room background, on the create screen
+(Settings) or during the broadcast (Info sheet). Everyone in the room sees
+it behind the stage and the chat; participants cannot change it.
+
+- **Host side** (`encodeBackground`, `src/background.ts`): only a user-picked
+  `image/*` file. It is decoded and re-encoded in the browser with a canvas:
+  fit within 1280 px on the long side, WebP (JPEG where the browser cannot
+  encode WebP) at quality 0.7, lowering quality (0.6…0.4) and then the size
+  (960, 720 px) until it is ≤ 150 KB (`TARGET_BG_BYTES`); if it still exceeds
+  512 KB it is refused. Re-encoding drops EXIF/GPS and any other metadata.
+  Then SHA-256 of the bytes.
+- **Announce**: the host's signed hello carries
+  `bg: {hash, size, mime, w, h} | null` (null = no background). It is
+  authenticated like the roster: only a hello from the pinned host key counts
+  (`hostBgAnnounce`); a `bg` field in anyone else's hello is ignored. A
+  malformed announce (bad hash, `size` > 512 KB, a type other than
+  WebP/JPEG, odd dimensions) is dropped. Late joiners learn it from the next
+  hello like everything else. Removing the background = announcing `null`.
+- **Bytes, peer to peer only**: a reliable, ordered data channel labelled
+  `bg` on every link with the host — the host→listener feed and the host↔speaker
+  mesh link (the offerer of the link opens it). A receiver that has the
+  announce but not the image sends `{bgWant: hash}` when the channel opens and
+  again (at most every 5 s) on later hellos while it is still missing. The
+  host answers with `{bgStart: {hash, size}}` and the bytes in 16 KB binary
+  chunks, pausing while more than 256 KB is queued (`bufferedAmountLowThreshold`
+  64 KB). It sends one image to one peer at most 5 times. Images never go
+  through the relays.
+- **Receiver**: accepts a transfer only from the host, only for the announced
+  hash and size; drops it as soon as it exceeds the announced size (or
+  512 KB); after the last byte it checks the SHA-256 and shows the image only
+  if it matches. A corrupted or substituted image is dropped (the next hello
+  asks again). It is shown via a `blob:` URL as a CSS background (never
+  HTML). Verified images are kept in memory by hash (last 4), so switching
+  back, or a listener becoming a speaker (new link), needs no new transfer.
+- **Display**: the image covers the room view (`.room-bg`, `cover`) under a
+  scrim in the theme's surface colour (dark: 78 %, light: 82 % opacity), and
+  the chat area gets a further 50 % surface tint with an 8 px backdrop blur.
+  With `prefers-reduced-transparency: reduce` the scrim is nearly opaque and
+  the blur is off.
+- **Privacy**: the background is visible to everyone in the room (everyone
+  with the link who joins). Do not pick a picture you would not show to all
+  listeners. The host's IP is already known to everyone it sends to; nothing
+  new leaks, and relays only see the encrypted announce.
+
+## Theme (v5)
+
+Light and dark M3 schemes (full colour-role token sets in `src/style.css`,
+`:root[data-theme=light|dark]`). The default follows the OS
+(`prefers-color-scheme`, live). An icon button in the top bar (start screen
+and room) cycles **system → light → dark** (`brightness_auto` / `light_mode`
+/ `dark_mode`), labelled in ja/en, remembered in `localStorage`
+(`getupcha:theme`; system = nothing stored). A tiny inline script in
+`index.html` applies it before the first paint; `<meta name="theme-color">`
+follows the resolved scheme. Text colours were checked for WCAG AA (≥ 4.5:1)
+in both schemes: body and secondary text, chat names, chips, the verified
+badge, warnings and error chips, dialogs — and, with a background image, over
+black/white/saturated images through the scrim.
+
 ## Speaker "connecting" feedback (v2.1)
 
 `SelfView.stage` after **Start speaking** (`stageState`):
@@ -291,7 +351,7 @@ reveals the **viewer's** IP address to the image host.
   (offer/answer/ice), `sealed` (see below), `text` (chat), `speakers` and
   `listeners` (host hello), `hand` (listener hello), `retry` (hello: please
   rebuild our link), `mode`, `live`, `people` (host hello, v2.1), `roomName`
-(host hello, v2.3). `profile`
+(host hello, v2.3), `bg` (host hello, v5: the room background announce). `profile`
   is optional since v2.1 (see the room visibility mode); chat must have it.
 - `from` must equal the event `pubkey` (the event is signed by that key), and
   the event signature is verified. Messages with `to` set to someone else are
@@ -395,7 +455,7 @@ link that is not up (and at once on `connectionState === 'failed'`):
 
 ## UI layout (v3.1, mobile first, Material 3)
 
-- Plain CSS tokens for the M3 dark color roles, the 8dp grid, the type scale
+- Plain CSS tokens for the M3 light and dark color roles (see "Theme"), the 8dp grid, the type scale
   and shapes (`src/style.css`); no component library. Buttons: filled for the
   primary action, tonal/text for secondary, 48dp icon buttons with a state
   layer and a focus ring; `prefers-reduced-motion` turns motion off; safe-area
@@ -489,7 +549,8 @@ IP is visible to the host only. Speaking: also to the other speakers."
 
 - Listeners: only the host's feed link; SDP/ICE sealed to the host.
 - Speakers: mesh links with the host and the other speakers.
-- Chat is visible to everyone with the link (room key). Listener names
+- Chat is visible to everyone with the link (room key). So is the room
+  background the host picks (sent directly from the host's browser). Listener names
   reach the host only (sealed), or everyone in a Named/everyone room, or
   nobody until they post in an anonymous room. Hands go to the host only.
 
@@ -545,6 +606,8 @@ modes, speaker "connecting" feedback.
 - `src/call.ts` – roles, mesh + feed links, Perfect Negotiation, chat, hands,
   feed stats.
 - `src/mixer.ts` – the host's WebAudio mix for listeners.
+- `src/background.ts` – the room background: re-encoding, announce parsing,
+  chunks, reassembly and hash check; `src/theme.ts` – light/dark theme.
 - `src/identity.ts` – identity proofs and their verification;
   `src/login.ts` – Nostr (NIP-07/NIP-46) and Bluesky (OAuth) logins.
 - `public/client-metadata.json` – the Bluesky OAuth client metadata.

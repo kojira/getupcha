@@ -40,6 +40,11 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
    cryptography against a malicious host: a host cannot see names that were
    never sent, but it can log IP addresses.
 2. Press the **share** icon in the top bar and send the invite link.
+   Optionally pick a **room background** (Settings on the create screen, or
+   the **ⓘ** sheet during the broadcast). It is shrunk in your browser
+   (≤ 1280 px, ~150 KB, metadata removed) and sent directly to everyone in
+   the room — never through the relays. Everyone in the room sees it;
+   **Remove background** clears it for everyone.
 3. The **hand** icon in the top bar shows how many hands are raised; it opens
    a sheet where **Approve** puts someone on stage and **Dismiss** lowers the
    hand. The person-remove icon on a speaker's tile sends them back to
@@ -60,6 +65,11 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
    The button shows "Connecting…" until your audio reaches the host, then
    "You're on stage". After about 20 s without a connection it says "Having
    trouble connecting" with **Retry**. **Back to listening** leaves the stage.
+
+**Theme**
+
+Light and dark; it follows your system by default. The theme icon in the top
+bar cycles system → light → dark and is remembered on this device.
 
 **Log in (optional)**
 
@@ -99,7 +109,7 @@ people on stage only.
 npm install
 npm run dev        # http://localhost:5173/getupcha/
 npm test           # unit tests (vitest)
-npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, room background, logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
 ```
 

@@ -1,4 +1,5 @@
 // Signalling message format and the rules that do not depend on WebRTC.
+import { parseBgAnnounce, type BgAnnounce } from './background';
 import { parseIdentityProof, type IdentityProof } from './identity';
 import { cleanRoomName, isRoomMode, type RoomMode } from './room';
 
@@ -108,6 +109,12 @@ export interface SignalMessage {
   live?: string[];
   /** host hello: the room name ('' = none); wins over the one in the link */
   roomName?: string;
+  /**
+   * host hello: the room background (hash, size, type, dimensions), null =
+   * none. Only the pinned host's hello counts (`hostBgAnnounce`); the bytes
+   * come over a data channel and must match `hash`.
+   */
+  bg?: BgAnnounce | null;
   /** sender clock, ms */
   ts: number;
 }
@@ -244,6 +251,12 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
   if (m.live !== undefined) {
     if (!Array.isArray(m.live) || m.live.length > MAX_SPEAKERS) return null;
     if (!m.live.every((x: unknown) => typeof x === 'string' && HEX64.test(x))) return null;
+  }
+  if (m.bg !== undefined) {
+    // A malformed announce is dropped, not the whole hello.
+    const bg = m.type === 'hello' ? parseBgAnnounce(m.bg) : undefined;
+    if (bg === undefined) delete m.bg;
+    else m.bg = bg;
   }
   return m as SignalMessage;
 }

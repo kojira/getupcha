@@ -29,6 +29,7 @@ import {
 import { SpeakingMeter } from './speaking';
 import { icon, iconButton, setIcon, setLabel, type IconName } from './icons';
 import { initTheme, nextThemePref, type ThemePref } from './theme';
+import { encodeBackground, type BgImage } from './background';
 
 // localStorage keys keep the first project name so saved names/settings survive the rename.
 const NAME_KEY = 'nostr-call:name';
@@ -109,6 +110,75 @@ function settingsBody(): HTMLElement {
     area.value = DEFAULT_RELAYS.join('\n');
   };
   return el('div', {}, el('label', { htmlFor: 'relay-list', textContent: t.relays }), area, el('div', { className: 'row' }, save, reset));
+}
+
+/**
+ * Host: pick, preview and remove the room background. The file is re-encoded
+ * here (resized, metadata dropped) before anything is sent; `onPick` gets the
+ * result (null = removed). Shown in the create screen's settings and the room's Info sheet.
+ */
+function backgroundPicker(current: () => BgImage | null, onPick: (img: BgImage | null) => void, onError: (msg: string) => void): HTMLElement {
+  const input = el('input', { type: 'file', accept: 'image/*', id: 'bg-file', hidden: true });
+  const preview = el('div', { className: 'bg-preview', id: 'bg-preview' });
+  const choose = el('button', { className: 'btn tonal', id: 'bg-choose', type: 'button' }, icon('wallpaper'), t.chooseBackground);
+  const remove = el('button', { className: 'btn text', id: 'bg-remove', type: 'button' }, icon('hide_image'), t.removeBackground);
+  let url: string | null = null;
+  const sync = () => {
+    const img = current();
+    if (url) URL.revokeObjectURL(url);
+    url = img ? URL.createObjectURL(new Blob([img.bytes as Uint8Array<ArrayBuffer>], { type: img.announce.mime })) : null;
+    preview.style.backgroundImage = url ? `url("${url}")` : '';
+    preview.hidden = !img;
+    remove.hidden = !img;
+    preview.dataset.hash = img?.announce.hash ?? '';
+  };
+  choose.onclick = () => input.click();
+  remove.onclick = () => {
+    onPick(null);
+    sync();
+  };
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    choose.disabled = true;
+    try {
+      onPick(await encodeBackground(file));
+    } catch (e) {
+      onError((e as Error).message === 'too-big' ? t.backgroundTooBig : t.backgroundError);
+    } finally {
+      choose.disabled = false;
+      sync();
+    }
+  };
+  sync();
+  return el(
+    'div',
+    { className: 'bg-picker', id: 'bg-picker' },
+    el('h3', { textContent: t.roomBackground }),
+    el('p', { className: 'body-small muted', textContent: t.roomBackgroundNote }),
+    preview,
+    el('div', { className: 'row' }, choose, remove),
+    input,
+  );
+}
+
+/** Shows (or clears) the room background behind the room view, from verified bytes only, as a blob URL. */
+function setRoomBackground(layer: HTMLElement, img: BgImage | null) {
+  const old = layer.dataset.url;
+  if (old) URL.revokeObjectURL(old);
+  if (img) {
+    const url = URL.createObjectURL(new Blob([img.bytes as Uint8Array<ArrayBuffer>], { type: img.announce.mime }));
+    layer.dataset.url = url;
+    layer.dataset.hash = img.announce.hash;
+    layer.style.backgroundImage = `url("${url}")`;
+  } else {
+    delete layer.dataset.url;
+    delete layer.dataset.hash;
+    layer.style.backgroundImage = '';
+  }
+  layer.hidden = !img;
+  app.classList.toggle('has-bg', !!img);
 }
 
 function nameField(): HTMLInputElement {
@@ -423,8 +493,12 @@ function identityPanel(onChange: () => void): { root: HTMLElement; useAccount():
   };
 }
 
+/** The background picked on the create screen, handed to the room. */
+let startBackground: BgImage | null = null;
+
 function showStart(link: RoomLink | null, error?: string) {
   app.replaceChildren();
+  if (!link) startBackground = null;
   app.className = 'start-view';
   const name = nameField();
   const picker = link ? null : modePicker();
@@ -461,7 +535,14 @@ function showStart(link: RoomLink | null, error?: string) {
     el('p', { className: 'body-small muted', textContent: t.privacy }),
     el('p', { className: 'body-small muted', id: 'identity-note', textContent: t.identityNote }),
   );
-  const settings = makeSheet('settings-sheet', t.settings, settingsBody());
+  // Creating a room: the host may pick the background before starting.
+  const bgPicker = link
+    ? []
+    : [backgroundPicker(() => startBackground, (img) => (startBackground = img), (msg) => {
+        errorBox.textContent = msg;
+        errorBox.hidden = false;
+      })];
+  const settings = makeSheet('settings-sheet', t.settings, ...bgPicker, settingsBody());
   const infoBtn = iconButton('info', t.info, { id: 'info-button' });
   infoBtn.onclick = () => info.open();
   const settingsBtn = iconButton('settings', t.settings, { id: 'settings-button' });
@@ -729,12 +810,30 @@ function showCall(s: CallSetup) {
   const feedAudio = el('audio', { id: 'feed-audio', autoplay: true });
   feedAudio.setAttribute('playsinline', '');
 
+  // The room background (from the host; verified before it is shown).
+  const bgLayer = el('div', { className: 'room-bg', id: 'room-bg', hidden: true });
+  bgLayer.setAttribute('aria-hidden', 'true');
+  let hostBackground: BgImage | null = isHost ? startBackground : null;
+  startBackground = null;
+
   // Info sheet: everything long lives here.
   const infoSheet = makeSheet(
     'info-sheet',
     t.info,
     el('p', { className: 'body-medium', textContent: t.shareHint, hidden: !isHost }),
     copyText,
+    ...(isHost
+      ? [
+          backgroundPicker(
+            () => hostBackground,
+            (img) => {
+              hostBackground = img;
+              call.setBackground(img);
+            },
+            (msg) => showToast(msg, true),
+          ),
+        ]
+      : []),
     modeBox,
     identityLine,
     audienceLine,
@@ -807,6 +906,7 @@ function showCall(s: CallSetup) {
   const leave = iconButton('call_end', t.leave, { id: 'leave', className: 'danger' });
 
   app.append(
+    bgLayer,
     el(
       'header',
       { className: 'top-bar' },
@@ -893,6 +993,7 @@ function showCall(s: CallSetup) {
       onJoined: (name) => addSystemLine(t.joined(name)),
       onVerified: (pk, profile) => onVerified(pk, profile),
       onRevealed: () => void attachIdentity(),
+      onBackground: (img) => setRoomBackground(bgLayer, img),
       onFeedStats: (st) => {
         uploadLine.hidden = st.connected === 0;
         uploadLine.textContent = t.upload(st.uploadKbps, st.connected);
@@ -902,6 +1003,7 @@ function showCall(s: CallSetup) {
     },
   );
   (window as any).__nostrCall = call; // for the E2E test and debugging
+  if (hostBackground) call.setBackground(hostBackground);
 
   // Linked account: build this room's proof. Nostr signs at once (nothing is
   // published); Bluesky writes its record only when our name may go out (in
@@ -1332,6 +1434,7 @@ function showCall(s: CallSetup) {
     removeEventListener('pagehide', doLeave);
     history.replaceState(null, '', location.pathname + location.search);
     document.title = t.title;
+    setRoomBackground(bgLayer, null);
     app.className = 'start-view';
     app.replaceChildren(
       el('header', { className: 'top-bar' }, el('h1', { className: 'title-large', textContent: t.title })),

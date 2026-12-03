@@ -3,6 +3,17 @@
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import type { Event } from 'nostr-tools/core';
 import * as nip44 from 'nostr-tools/nip44';
+import {
+  BG_CHANNEL,
+  BgAssembler,
+  MAX_BG_SENDS_PER_PEER,
+  chunkBytes,
+  hostBgAnnounce,
+  parseBgControl,
+  sameBg,
+  type BgAnnounce,
+  type BgImage,
+} from './background';
 import { DEFAULT_CONNECT_TIMEOUTS, connectVerdict, type ConnectTimeouts } from './connect';
 import { IdentityVerifier, type IdentityProof, type VerifiedIdentity } from './identity';
 import { Mixer } from './mixer';
@@ -62,6 +73,13 @@ const WEAK_LOSS = 0.05;
  */
 const WEAK_BANDWIDTH = FEED_MAX_BITRATE;
 const HEX64 = /^[0-9a-f]{64}$/;
+/** The host pauses a background transfer while this much is queued on the channel. */
+const BG_BUFFER_HIGH = 256 * 1024;
+const BG_BUFFER_LOW = 64 * 1024;
+/** A receiver asks the host for the announced background at most this often. */
+const BG_WANT_EVERY_MS = 5_000;
+/** Verified backgrounds kept in memory, by hash. */
+const BG_CACHE_SIZE = 4;
 
 export type PeerState = 'new' | 'connecting' | 'connected' | 'failed';
 
@@ -192,6 +210,8 @@ export interface CallEvents {
   onVerified?(pubkey: string, profile: Profile): void;
   /** anonymous room: we chatted or raised a hand for the first time, so our identity may go out now */
   onRevealed?(): void;
+  /** the room background to show (verified against the host's announce), or null for none */
+  onBackground?(bg: BgImage | null): void;
 }
 
 interface Peer {
@@ -226,6 +246,13 @@ interface Peer {
   videoSender: RTCRtpSender | null;
   feedSender: RTCRtpSender | null;
   dc: RTCDataChannel | null;
+  /** reliable channel for the room background (links with the host only) */
+  bgDc: RTCDataChannel | null;
+  /** host: a background transfer to this peer is running */
+  bgSending: boolean;
+  /** host: how often the current background was sent to this peer */
+  bgSends: number;
+  bgSendsHash: string;
   bytesSent: number;
   bytesSentAt: number;
 }
@@ -278,6 +305,15 @@ export class Call {
   private verifier: IdentityVerifier;
   /** identities we have verified ourselves, by call pubkey */
   private verified = new Map<string, VerifiedIdentity>();
+  /** host: the background we announce and send; null = none */
+  private bg: BgImage | null = null;
+  /** others: what the host's signed hello announces (undefined = not heard yet) */
+  private bgAnnounce: BgAnnounce | null | undefined = undefined;
+  /** verified backgrounds by hash, so a repeat (or a role change) needs no new transfer */
+  private bgCache = new Map<string, Uint8Array>();
+  private bgAssembler: BgAssembler | null = null;
+  private bgLastWant = 0;
+  private bgShown: string | null = null;
 
   constructor(private opts: CallOptions, private events: CallEvents) {
     this.sk = opts.secretKey ?? generateSecretKey();
@@ -491,6 +527,7 @@ export class Call {
         listeners: this.listenerCount(),
         mode: this.mode,
         roomName: this.roomName,
+        bg: this.bg?.announce ?? null,
         live: this.liveSpeakers(),
         ...(this.mode === 'named-everyone' ? { people: this.peopleList() } : {}),
         ...extra,
@@ -645,6 +682,8 @@ export class Call {
       // The host's signed hello is the authority on the room name (the link could have been edited).
       if (m.roomName !== undefined) this.roomName = m.roomName;
       if (m.people !== undefined && this.mode === 'named-everyone') this.onPeople(m.people);
+      const bg = hostBgAnnounce(m, this.opts.hostPubkey);
+      if (bg !== undefined) this.onBgAnnounce(bg);
       if (this.roster.apply(m)) this.onRosterChanged();
       else this.emitSelf();
     }
@@ -719,6 +758,10 @@ export class Call {
       videoSender: null,
       feedSender: null,
       dc: null,
+      bgDc: null,
+      bgSending: false,
+      bgSends: 0,
+      bgSendsHash: '',
       bytesSent: 0,
       bytesSentAt: 0,
     };
@@ -973,9 +1016,16 @@ export class Call {
       });
       peer.feedSender = tr.sender;
       this.attachDc(peer, pc.createDataChannel('speaking', { ordered: false, maxRetransmits: 0 }));
-    } else {
-      pc.ondatachannel = (e) => this.attachDc(peer, e.channel);
     }
+    // The room background goes over its own reliable channel on links with the
+    // host; the offerer opens it so it is part of the first offer.
+    const withHost = this.isHost || peer.pubkey === this.opts.hostPubkey;
+    if (withHost && offersFirst(link, this.role, this.pubkey, peer.pubkey)) this.attachBgDc(peer, pc.createDataChannel(BG_CHANNEL, { ordered: true }));
+    pc.ondatachannel = (e) => {
+      if (e.channel.label === BG_CHANNEL) this.attachBgDc(peer, e.channel);
+      else if (link === 'feed' && !this.isHost) this.attachDc(peer, e.channel);
+      else e.channel.close();
+    };
 
     pc.ontrack = (e) => {
       const stream = peer.stream!;
@@ -1040,6 +1090,148 @@ export class Call {
   private attachDc(peer: Peer, dc: RTCDataChannel) {
     peer.dc = dc;
     dc.onmessage = (e) => this.onFeedData(e.data);
+  }
+
+  // --- room background ---------------------------------------------------------
+
+  /**
+   * The background channel with one peer. Only the host sends images; others
+   * accept them from the pinned host only, and only for the hash the host's
+   * signed hello announced.
+   */
+  private attachBgDc(peer: Peer, dc: RTCDataChannel) {
+    if (!this.isHost && peer.pubkey !== this.opts.hostPubkey) {
+      dc.close();
+      return;
+    }
+    peer.bgDc?.close();
+    peer.bgDc = dc;
+    dc.binaryType = 'arraybuffer';
+    dc.bufferedAmountLowThreshold = BG_BUFFER_LOW;
+    dc.onmessage = (e) => {
+      if (peer.bgDc !== dc) return;
+      if (this.isHost) {
+        if (typeof e.data !== 'string') return;
+        const c = parseBgControl(e.data);
+        if (c && 'bgWant' in c) void this.sendBg(peer, c.bgWant);
+      } else void this.onBgData(e.data);
+    };
+    dc.onopen = () => {
+      // A late joiner (or a new link) asks for the background it does not have yet.
+      if (!this.isHost) this.requestBg(true);
+    };
+    if (dc.readyState === 'open' && !this.isHost) this.requestBg(true);
+  }
+
+  /** Host: set (or clear with null) the room background; announced in the next hello. */
+  setBackground(img: BgImage | null) {
+    if (!this.isHost) return;
+    if ((this.bg?.announce.hash ?? null) === (img?.announce.hash ?? null)) return;
+    this.bg = img;
+    if (img) this.cacheBg(img.announce.hash, img.bytes);
+    this.showBg(img);
+    this.helloSoon();
+  }
+
+  /** The hash of the background we show (for the E2E test and debugging); null = none. */
+  backgroundHash(): string | null {
+    return this.bgShown;
+  }
+
+  /** Host: send the current background to one peer that asked for it, in chunks, with flow control. */
+  private async sendBg(peer: Peer, hash: string) {
+    const img = this.bg;
+    const dc = peer.bgDc;
+    if (!img || img.announce.hash !== hash || !dc || dc.readyState !== 'open' || peer.bgSending) return;
+    if (peer.bgSendsHash !== hash) {
+      peer.bgSendsHash = hash;
+      peer.bgSends = 0;
+    }
+    if (peer.bgSends >= MAX_BG_SENDS_PER_PEER) return;
+    peer.bgSends++;
+    peer.bgSending = true;
+    const current = () => peer.bgDc === dc && dc.readyState === 'open' && this.bg === img && !this.left;
+    try {
+      dc.send(JSON.stringify({ bgStart: { hash, size: img.bytes.length } }));
+      for (const chunk of chunkBytes(img.bytes)) {
+        if (dc.bufferedAmount > BG_BUFFER_HIGH) await bufferedLow(dc);
+        if (!current()) return;
+        dc.send(chunk as Uint8Array<ArrayBuffer>);
+      }
+    } catch {
+      /* channel closed */
+    } finally {
+      peer.bgSending = false;
+    }
+  }
+
+  /** Others: the host's signed hello says which background (or none) the room has. */
+  private onBgAnnounce(bg: BgAnnounce | null) {
+    if (this.isHost) return;
+    if (this.bgAnnounce !== undefined && sameBg(this.bgAnnounce, bg)) {
+      // Same as before; still missing (lost transfer)? Ask again now and then.
+      this.requestBg(false);
+      return;
+    }
+    this.bgAnnounce = bg;
+    this.bgAssembler = null;
+    if (!bg) return this.showBg(null);
+    const cached = this.bgCache.get(bg.hash);
+    if (cached) return this.showBg({ announce: bg, bytes: cached });
+    this.requestBg(true);
+  }
+
+  /** Others: ask the host for the announced background over our channel with it. */
+  private requestBg(now: boolean) {
+    const want = this.bgAnnounce;
+    if (this.isHost || !want || this.bgCache.has(want.hash)) return;
+    const dc = this.peers.get(this.opts.hostPubkey)?.bgDc;
+    if (!dc || dc.readyState !== 'open') return;
+    const t = Date.now();
+    if (!now && t - this.bgLastWant < BG_WANT_EVERY_MS) return;
+    this.bgLastWant = t;
+    try {
+      dc.send(JSON.stringify({ bgWant: want.hash }));
+    } catch {
+      /* closing */
+    }
+  }
+
+  /** Others: a header or a chunk from the host. Shown only once the bytes match the announced hash. */
+  private async onBgData(data: unknown) {
+    const want = this.bgAnnounce;
+    if (!want) return;
+    if (typeof data === 'string') {
+      const c = parseBgControl(data);
+      if (!c || !('bgStart' in c) || this.bgCache.has(want.hash)) return;
+      const a = new BgAssembler(want);
+      this.bgAssembler = a.start(c.bgStart) ? a : null;
+      return;
+    }
+    const a = this.bgAssembler;
+    if (!a || !(data instanceof ArrayBuffer)) return;
+    const r = a.push(new Uint8Array(data));
+    if (r === 'error') this.bgAssembler = null;
+    if (r !== 'complete') return;
+    this.bgAssembler = null;
+    const bytes = await a.finish();
+    // A corrupted or forged image is dropped; the next hello asks again.
+    if (!bytes || this.left) return;
+    this.cacheBg(a.announce.hash, bytes);
+    if (this.bgAnnounce?.hash === a.announce.hash) this.showBg({ announce: a.announce, bytes });
+  }
+
+  private cacheBg(hash: string, bytes: Uint8Array) {
+    this.bgCache.delete(hash);
+    this.bgCache.set(hash, bytes);
+    while (this.bgCache.size > BG_CACHE_SIZE) this.bgCache.delete(this.bgCache.keys().next().value!);
+  }
+
+  private showBg(img: BgImage | null) {
+    const hash = img?.announce.hash ?? null;
+    if (hash === this.bgShown) return;
+    this.bgShown = hash;
+    if (!this.left) this.events.onBackground?.(img);
   }
 
   private flushIce(peer: Peer, pc: RTCPeerConnection) {
@@ -1109,6 +1301,9 @@ export class Call {
     peer.attemptStart = Date.now();
     peer.dc?.close();
     peer.dc = null;
+    peer.bgDc?.close();
+    peer.bgDc = null;
+    peer.bgSending = false;
     peer.pc?.close();
     peer.pc = null;
     peer.stream = null;
@@ -1428,6 +1623,18 @@ export class Call {
     // Give the bye a moment to reach the relays before closing sockets.
     setTimeout(() => this.pool.close(), 300);
   }
+}
+
+function bufferedLow(dc: RTCDataChannel): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      dc.removeEventListener('bufferedamountlow', done);
+      dc.removeEventListener('close', done);
+      resolve();
+    };
+    dc.addEventListener('bufferedamountlow', done);
+    dc.addEventListener('close', done);
+  });
 }
 
 /** Some browsers ignore sendEncodings on addTransceiver; set maxBitrate again once connected. */

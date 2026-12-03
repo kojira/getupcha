@@ -412,3 +412,17 @@ button.pulse { animation: pulse 1.4s ease-in-out infinite; box-shadow: 0 0 0 0 v
 .sheet .app-footer { margin-top: var(--sp-4); padding: 0; text-align: left; }
 .source-link { color: var(--md-primary); font-size: 0.875rem; line-height: 1.25rem; text-decoration: none; padding: var(--sp-2) var(--sp-3); border-radius: 999px; display: inline-flex; min-height: 48px; align-items: center; }
 .source-link:hover, .source-link:focus-visible { text-decoration: underline; }
+
+/* Room background (picked by the host, shown to everyone): covers the room behind a scrim in the theme's surface colour. */
+#app.room-view { position: relative; isolation: isolate; }
+.room-bg { position: fixed; inset: 0; z-index: -1; background: center / cover no-repeat; pointer-events: none; }
+.room-bg::after { content: ''; position: absolute; inset: 0; background: var(--room-bg-scrim); }
+#app.has-bg .chat { background: var(--room-bg-chat); border-top-color: transparent; border-radius: var(--shape-lg) var(--shape-lg) 0 0; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+@media (prefers-reduced-transparency: reduce) {
+  .room-bg::after { background: var(--md-surface); opacity: 0.94; }
+  #app.has-bg .chat { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--md-surface); }
+}
+.bg-picker h3 { margin: 0 0 var(--sp-1); }
+.bg-picker p { margin: 0; }
+.bg-preview { margin-top: var(--sp-2); width: 100%; max-width: 320px; aspect-ratio: 16 / 9; border-radius: var(--shape-md); background: center / cover no-repeat var(--md-surface-container-highest); }
+.sheet-body .bg-picker .btn { align-self: auto; }
