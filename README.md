@@ -1,6 +1,7 @@
 # nostr-call
 
-Group voice calls in the browser (camera optional), with no servers of our own.
+Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
+10–30 listeners, text chat and raise hand — with no servers of our own.
 
 - **Try it:** https://kojira.github.io/nostr-call/
 - Signalling goes over Nostr relays as encrypted, ephemeral events (defaults:
@@ -12,16 +13,36 @@ Group voice calls in the browser (camera optional), with no servers of our own.
 - No TURN, no SFU, no media servers — ever. If two people cannot reach each
   other directly, the app says so.
 
-> Calls are peer-to-peer. Relays only see encrypted signalling. Your IP is
-> visible to the other participants.
+- Listeners get the host's mix straight from the host's browser (one Opus
+  stream each, ~32–40 kbps). The host's upload grows with each listener: about
+  1–1.2 Mbps for 30.
+
+> Audio is peer-to-peer; relays only see encrypted signalling. Listening: your
+> IP is visible to the host only. Speaking: also to the other speakers.
 
 ## How to use
 
-1. Open the page, type your name, press **New call**. Allow the microphone.
-2. Press **Copy invite link** and send the link to the others.
-3. They open the link and press **Join call**.
+**Host**
 
-Works best with up to about 5 people (full mesh).
+1. Open the page, type your name, press **Start a room (host)**. Allow the
+   microphone.
+2. Press **Copy invite link** and share it.
+3. Raised hands appear under **Raised hands**: **Approve** puts someone on
+   stage, **Dismiss** lowers the hand. **Remove** on a speaker's tile sends
+   them back to listening. The card shows how many people listen and your
+   upload; a banner warns if your connection looks too weak.
+
+**Listener**
+
+1. Open the link, type your name, press **Join and listen**. No microphone is
+   needed. If you hear nothing, press **Tap to listen**.
+2. Chat at the bottom (only messages sent after you joined; nothing is saved).
+3. Press **✋ Raise hand** to ask to speak. When the host approves, you get
+   "You can speak now": press **Start speaking** and allow the microphone.
+   **Back to listening** leaves the stage.
+
+Up to about 5 people on stage (they form a full mesh); camera works between
+people on stage only.
 
 ## Develop
 
@@ -29,7 +50,7 @@ Works best with up to about 5 people (full mesh).
 npm install
 npm run dev        # http://localhost:5173/nostr-call/
 npm test           # unit tests (vitest)
-npm run test:e2e   # 3 headless Chromium pages over a local in-process relay
+npm run test:e2e   # host + speaker + 3 listeners, headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
 ```
 

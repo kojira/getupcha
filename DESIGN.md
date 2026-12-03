@@ -1,4 +1,4 @@
-# nostr-call design (v1)
+# nostr-call design (v2: audio broadcast)
 
 Browser-to-browser group voice calls (camera optional). No servers of our own:
 static files on GitHub Pages, signalling over public Nostr relays, media over
@@ -8,9 +8,10 @@ direct WebRTC (DTLS-SRTP).
 server — not now and not later. Media only flows directly between browsers.
 Scaling comes from browsers forwarding to browsers, never from a server.
 
-The end goal is a Mirrativ-style live **audio broadcast** (one host, many
-listeners, text chat, raise hand → speaker). v1 builds the core: the speakers'
-call (host + speakers in a small full mesh). See "Next" below.
+v2 is a Mirrativ-style live **audio broadcast**: one host, a handful of
+speakers, 10–30 listeners, text chat, raise hand → speaker. The host and the
+speakers talk in a small full mesh (v1's call); the host mixes everything and
+sends it straight to each listener. See "Next" for what is still open.
 
 ## Room
 
@@ -31,10 +32,30 @@ call (host + speakers in a small full mesh). See "Next" below.
 ## Roles
 
 - `host` (room creator; pubkey pinned in the link), `speaker`, `listener`.
-- The role travels in the signed `hello`. "host" is only believed from the
-  pinned pubkey. Voice links (two-way mesh) exist only between non-listeners
-  (`joinsVoiceMesh`); the engine never assumes "everyone meshes with everyone".
-- v1 has no approval flow yet: everyone who opens the link joins as `speaker`.
+- Anyone else who opens the link joins as a **listener** (old v1 links too).
+  Nobody can make themselves a speaker.
+- **Roster**: the set of approved speakers. Only messages signed by the pinned
+  host key change it: `approve {to}` adds, `revoke {to}` removes, and every
+  host `hello` carries the full list (`speakers: [...]`) so late joiners and
+  lost messages converge. Newer host messages win (by `ts`), so a delayed
+  hello cannot undo a later approve. A forged approve (another key, or a
+  message claiming `from: host` signed by someone else) is dropped — the event
+  signature must match `from`, and `from` must be the pinned key.
+- A peer's role = `host` if it is the pinned key; `speaker` if it is in the
+  roster **and** its own hello says `speaker` (it has turned its mic on);
+  otherwise `listener` (`effectiveRole`).
+- Links per pair (`linkKind`): host/speaker ↔ host/speaker = `mesh` (two-way
+  voice, optional camera); host ↔ listener = `feed` (one-way mixed audio);
+  speaker ↔ listener and listener ↔ listener = nothing.
+- **Raise hand**: a listener sends `raise` (or `lower`) to the host; its
+  directed hello also carries `hand: true|false`, which repairs a lost one.
+  The host lists hands with Approve / Dismiss (dismiss sends `lower` back).
+  Approve → the listener gets a toast "You can speak now" and a **Start
+  speaking** button; the mic is requested inside that tap (iOS needs a user
+  gesture), then it says hello as `speaker` and joins the mesh. The host can
+  **Remove** a speaker (= `revoke`); the speaker stops its mic and falls back
+  to the feed. A speaker can also step down by itself.
+- A speaker who leaves (bye / 30 s silence) is dropped from the roster.
 
 ## Identity
 
@@ -48,10 +69,20 @@ call (host + speakers in a small full mesh). See "Next" below.
 
 - **Ephemeral events**, kind `21333`, tags `[["t", roomTag]]`, content =
   NIP-44(roomKey, JSON message):
-  `{ v:1, type: "hello"|"offer"|"answer"|"ice"|"bye", from, to?, profile: {name, iconUrl?, source?}, role?, sdp?, candidate?, ts }`.
+  `{ v:1, type, from, to?, profile: {name, iconUrl?, source?}, role?, ts, … }`
+  with `type` one of `hello`, `offer`, `answer`, `ice`, `bye`, `chat`,
+  `raise`, `lower`, `approve`, `revoke`. Extra fields: `link: "mesh"|"feed"`
+  (offer/answer/ice), `sealed` (see below), `text` (chat), `speakers` and
+  `listeners` (host hello), `hand` (listener hello), `retry` (hello: please
+  rebuild our link).
 - `from` must equal the event `pubkey` (the event is signed by that key), and
   the event signature is verified. Messages with `to` set to someone else are
-  ignored.
+  ignored — except `approve`/`revoke`, where `to` names the subject and
+  everyone applies them.
+- **Sealed SDP/ICE**: offer/answer/ice carry `sealed` =
+  NIP-44(pairKey(sender, recipient), `{sdp?, candidates?}`) inside the room
+  layer. SDP and candidates contain IP addresses; sealing them per pair means
+  a listener's IP reaches only the host, not everyone holding the link.
 - Default relays: `wss://r.kojira.io`, `wss://x.kojira.io`,
   `wss://n.kojira.io` (owner decision; no other public relays by default).
   Editable in Settings (stored in `localStorage`). Publish to all, subscribe
@@ -66,16 +97,29 @@ call (host + speakers in a small full mesh). See "Next" below.
   more than 120 s old or more than 120 s in the future; drop event ids seen
   before (kept for the replay window).
 
-## Mesh
+## Mesh (host + speakers) and feed (host → listeners)
 
-- Full mesh: one `RTCPeerConnection` per remote participant. Practical up to
-  ~5 people; the UI warns when more join.
-- On join: send `hello`, then every 10 s. When we hear a `hello` from someone
-  new, we answer with one `hello` right away so the newcomer learns about us
-  quickly.
-- **Offer role:** for each pair, the peer with the lexicographically smaller
-  pubkey creates the connection and sends the first offer. The other side
-  creates its connection when the offer arrives.
+- Mesh: one `RTCPeerConnection` per other speaker. Practical up to ~5 on
+  stage; the UI warns beyond that.
+- Hello every 10 s. Host and speakers broadcast it; **listeners send it to the
+  host only** (`to: host`), so nobody else learns about listeners. When we
+  hear a `hello` from someone new we answer with one `hello` (debounced
+  300 ms), so the newcomer learns about us quickly; listeners only answer the
+  host.
+- **Offer role:** mesh — the peer with the lexicographically smaller pubkey
+  makes the first offer; feed — always the host. The other side creates its
+  connection when the offer arrives.
+- **Feed**: a separate `RTCPeerConnection` per listener with ONE `sendonly`
+  audio transceiver carrying the host's mix (`maxBitrate` 40 kbps through
+  `sendEncodings`, set again with `RTCRtpSender.setParameters` once connected)
+  plus a tiny unreliable data channel on which the host tells listeners who is
+  speaking (for the speaking ring; the host has the level meters). The
+  listener answers `recvonly`; it never sends media.
+- **Mix**: WebAudio `MediaStreamAudioDestinationNode` with the host mic and
+  every speaker's received mesh audio (`src/mixer.ts`). The same track goes to
+  every listener.
+- **Video**: the camera toggle (host/speakers) adds video to mesh links only.
+  Listeners get audio only in v2.
 - Later renegotiation (camera on/off) may come from either side, so we use
   **Perfect Negotiation**: the larger pubkey is the "polite" peer.
 - Trickle ICE over the same channel, batched (candidates gathered within
@@ -93,17 +137,72 @@ call (host + speakers in a small full mesh). See "Next" below.
 
 ## Media
 
-- `getUserMedia({audio: {echoCancellation, noiseSuppression, autoGainControl}})`.
-- Camera toggle adds/removes a video track on every connection (renegotiates).
+- `getUserMedia({audio: {echoCancellation, noiseSuppression, autoGainControl}})`
+  — at start for the host; for a listener only when it taps **Start
+  speaking** after approval.
+- Camera toggle adds/removes a video track on every mesh link (renegotiates).
 - Per-peer tile: name, speaking indicator (WebAudio analyser level), connection
   state, video when present. Buttons: mute, camera, copy link, leave.
 - iOS Safari: `playsinline`, audio started from the Join tap; if autoplay is
-  still blocked, a "Tap to enable audio" button appears.
+  still blocked, a **Tap to listen** button appears.
+- Host stats (every 5 s, `getStats` on the feed links): upload = sum of
+  `outbound-rtp` audio bytes; loss = worst `remote-inbound-rtp.fractionLost`;
+  bandwidth = lowest nominated `candidate-pair.availableOutgoingBitrate`. A
+  banner warns when loss > 5 % or a link's estimate is below one feed (40 kbps).
+
+## Chat
+
+- `chat {text}` broadcast under the room tag and key, same replay/dedupe rules.
+  Everyone, listeners included, can chat. Names come from the profile;
+  host/speaker get a badge.
+- Text: trimmed, control characters dropped (newlines kept), at most 500 code
+  points (`cleanChatText`). Rendered with `textContent` only — never as HTML.
+- Send limit: token bucket, burst 3 then 1/s. Receivers also drop a sender
+  beyond burst 5, 1/s (flood guard). Only the last 200 lines are kept on screen.
+- Nothing is stored (ephemeral events; relays do not keep them). Late joiners
+  only see new messages; the chat card says so.
+
+## Signalling load (estimates, 30 listeners + 3 speakers + host)
+
+Steady state, events published per minute (hello every 10 s each):
+
+| who | events/min |
+| --- | --- |
+| host (broadcast hello with roster + count) | 6 |
+| 3 speakers (broadcast hello) | 18 |
+| 30 listeners (hello to the host only) | 180 |
+| **total** | **≈ 204/min (≈ 3.4/s)** |
+
+Plus chat (≤ 1/s per person by the client limit, usually far less) and the
+speaking indicator, which goes over the data channel, not the relays.
+
+Joining: a listener costs about 6–8 events (hello, the host's debounced hello
+answer, offer, answer, 2–4 batched ICE events). 30 listeners joining in the
+same minute ≈ 240 more events, spread over 30 pubkeys, so per-pubkey rate
+limits are not hit; the host publishes ≈ 30 offers + ≈ 60 ICE batches in that
+minute (≈ 1.5/s), which public relays tolerate; if a relay still rate-limits,
+we pause that relay for 60 s and the others carry it.
+
+Every subscriber receives all events under the room tag (relays cannot filter
+by the encrypted `to`), so each client downloads ≈ 3.4 small events/s and
+drops the ones not for it after decrypting. Fine for 30; it grows with N.
+
+## Upload (host direct fan-out)
+
+Opus at ≤ 40 kbps per listener: measured in the E2E test (4 listeners, fake
+mic) ≈ 120 kbps total, ≈ 30 kbps each. Expect 32–40 kbps × N: ~0.5–0.6 Mbps
+for 15 listeners, ~1–1.2 Mbps for 30, plus the speaker mesh (~40 kbps per
+speaker each way). Most home/4G uplinks handle that; the host UI shows the
+current upload and warns on loss.
 
 ## Privacy (shown in the UI)
 
-"Calls are peer-to-peer. Relays only see encrypted signalling. Your IP is
-visible to the other participants."
+"Audio is peer-to-peer; relays only see encrypted signalling. Listening: your
+IP is visible to the host only. Speaking: also to the other speakers."
+
+- Listeners: only the host's feed link; SDP/ICE sealed to the host.
+- Speakers: mesh links with the host and the other speakers.
+- Chat, names and hands are visible to everyone with the link (room key).
 
 Relays see: the room tag, per-call pubkeys, timing, sizes and the client IP.
 They do not see names, SDP or ICE candidates.
@@ -116,37 +215,34 @@ They do not see names, SDP or ICE candidates.
 - A participant with the link could impersonate a display name.
 - Symmetric NAT / strict firewalls on both sides: no connection (by design,
   there is no TURN).
-- Mesh upload cost grows with each participant.
+- Mesh upload cost grows with each speaker; the host's upload grows with each
+  listener (no forwarding by design).
+- The host is a single point of failure: if the host leaves, listeners hear
+  nothing (speakers can still talk to each other in the mesh).
+- Listeners trust the host's mix and the host's "who is speaking" list.
+- Removing someone from the stage does not remove them from the room; anyone
+  with the link can still listen and chat. Make a new room to get rid of them.
+- Chat rate limits are client-side; a modified client can flood until others'
+  per-sender flood guard drops it.
 
-## Next (approved order: v1 → chat → raise hand/approve → broadcast)
+## Next
 
-Target: **10–30 listeners** per room, a handful of speakers.
+Done in v2: chat, raise hand/approve/revoke, host fan-out to listeners,
+listener count and weak-uplink warning, NIP-42 AUTH.
 
-- **Text chat**: encrypted ephemeral Nostr events under the same room tag and
-  room key (new message `type: "chat"`, same replay/dedupe rules). Everyone,
-  including listeners, can chat. Nothing is stored on relays.
-- **Raise hand / approve**: a listener sends `raise`; the host sends
-  `approve {to}` (or `revoke`) signed by the host's pinned key. Others only
-  treat someone as `speaker` after seeing a host-signed approve for that
-  pubkey; then the speaker joins the voice mesh. Self-declared `speaker` (v1
-  behaviour) goes away.
-- **Listener audio**: the host mixes itself and all speakers with WebAudio
-  (`MediaStreamAudioDestinationNode`) and sends ONE send-only Opus stream to
-  each listener over a separate `RTCPeerConnection` (recvonly on the listener).
-  Listeners do not join the mesh and never send audio.
-- **Upload budget (host direct fan-out first)**: Opus 32–48 kbps per listener,
-  so about 32–48 kbps × N: ~0.5–0.7 Mbps for 15 listeners, ~1–1.5 Mbps for
-  30 (plus the speaker mesh). Fine for most home/4G uplinks. The UI should
-  show the listener count and warn when the host's connection looks too weak.
 - **Linked profiles**: participants are a `Profile {name, iconUrl?, source?,
-  verified?}` carried in the encrypted messages (v1 fills only `name`), so
+  verified?}` carried in the encrypted messages (v2 fills only `name`), so
   showing a name/icon from Nostr, Bluesky, X, Google, Discord, GitHub… later
   only needs a proof check that sets `verified` on the receiving side.
-- **Beyond host fan-out (only if needed)**: listeners re-forward the mixed
-  stream to other listeners (a peer cascade / tree), still serverless. Open
-  questions: tree building and repair when a forwarder leaves, extra latency
-  per hop, the IP exposure between listeners, and trust (a forwarder could
-  alter audio; signing is hard for live audio).
+- **Video for listeners**: v2 sends listeners audio only. A camera feed to
+  listeners would multiply the host's upload (hundreds of kbps × N).
+- **Beyond host fan-out (only if needed, > ~30 listeners or weak uplinks)**:
+  listeners re-forward the mixed stream to other listeners (a peer cascade /
+  tree), still serverless. Open questions: tree building and repair when a
+  forwarder leaves, extra latency per hop, the IP exposure between listeners,
+  and trust (a forwarder could alter audio; signing is hard for live audio).
+- **Moderation**: kicking someone from chat needs a room key rotation (new
+  link); not done.
 
 ## Code layout
 
@@ -154,7 +250,11 @@ Target: **10–30 listeners** per room, a handful of speakers.
 - `src/signal.ts` – message rules: offer role, replay window, dedupe.
 - `src/relays.ts` – tiny multi-relay client (publish all / subscribe all,
   rate-limit backoff, NIP-42 AUTH).
-- `src/call.ts` – mesh + WebRTC + Perfect Negotiation.
+- `src/signal.ts` also holds the Roster (host-signed approve/revoke), link
+  kinds, chat validation and the rate limiter.
+- `src/call.ts` – roles, mesh + feed links, Perfect Negotiation, chat, hands,
+  feed stats.
+- `src/mixer.ts` – the host's WebAudio mix for listeners.
 - `src/ui.ts`, `src/i18n.ts`, `src/main.ts` – UI.
 - `test/unit/*` (vitest), `test/e2e/*` (Playwright + in-process relay in
   `test/e2e/relay.ts`, which demands NIP-42 AUTH like `n.kojira.io`).
