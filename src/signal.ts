@@ -1,5 +1,33 @@
 // Signalling message format and the rules that do not depend on WebRTC.
 
+/**
+ * How a participant presents itself; travels inside the encrypted message.
+ * v1 only fills `name`. `iconUrl`/`source` are for linked identities later
+ * (Nostr, Bluesky, GitHub, …). `verified` is set by the receiver after it has
+ * checked a proof itself — a sender's claim is never trusted.
+ */
+export interface Profile {
+  name: string;
+  iconUrl?: string;
+  /** where the name/icon came from, e.g. "nostr", "bluesky"; absent = typed in */
+  source?: string;
+  verified?: boolean;
+}
+
+export const MAX_NAME_LENGTH = 40;
+
+/** Cleans a received profile; returns null if it has no usable name. */
+export function sanitizeProfile(p: unknown): Profile | null {
+  if (!p || typeof p !== 'object') return null;
+  const { name, iconUrl, source } = p as Record<string, unknown>;
+  if (typeof name !== 'string' || !name.trim()) return null;
+  const out: Profile = { name: Array.from(name.trim()).slice(0, MAX_NAME_LENGTH).join('') };
+  if (typeof iconUrl === 'string' && /^https:\/\/[^\s]{1,500}$/.test(iconUrl)) out.iconUrl = iconUrl;
+  if (typeof source === 'string' && /^[a-z0-9-]{1,20}$/.test(source)) out.source = source;
+  // `verified` is deliberately dropped: nothing is verified in v1.
+  return out;
+}
+
 export type SignalType = 'hello' | 'offer' | 'answer' | 'ice' | 'bye';
 
 export interface SignalMessage {
@@ -9,7 +37,7 @@ export interface SignalMessage {
   from: string;
   /** recipient pubkey; absent for broadcasts (hello, bye) */
   to?: string;
-  name: string;
+  profile: Profile;
   /** claimed role; only meaningful on hello */
   role?: Role;
   sdp?: string;
@@ -70,11 +98,13 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
   }
   if (!m || m.v !== 1 || !TYPES.has(m.type)) return null;
   if (m.from !== eventPubkey) return null;
-  if (typeof m.name !== 'string' || typeof m.ts !== 'number') return null;
+  if (typeof m.ts !== 'number') return null;
+  const profile = sanitizeProfile(m.profile);
+  if (!profile) return null;
+  m.profile = profile;
   if (m.to !== undefined && typeof m.to !== 'string') return null;
   if (m.role !== undefined && !isRole(m.role)) return null;
   if ((m.type === 'offer' || m.type === 'answer') && typeof m.sdp !== 'string') return null;
-  m.name = m.name.slice(0, 40);
   return m as SignalMessage;
 }
 

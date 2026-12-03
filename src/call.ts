@@ -11,6 +11,7 @@ import {
   joinsVoiceMesh,
   parseSignal,
   withinReplayWindow,
+  type Profile,
   type Role,
   type SignalMessage,
 } from './signal';
@@ -29,7 +30,7 @@ export type PeerState = 'new' | 'connecting' | 'connected' | 'failed';
 
 export interface PeerView {
   pubkey: string;
-  name: string;
+  profile: Profile;
   role: Role;
   state: PeerState;
   stream: MediaStream | null;
@@ -41,7 +42,7 @@ export interface CallOptions {
   hostPubkey: string;
   /** our per-call secret key; generated if absent */
   secretKey?: Uint8Array;
-  name: string;
+  profile: Profile;
   role: Role;
   relays: string[];
   localStream: MediaStream;
@@ -55,7 +56,7 @@ export interface CallEvents {
 
 interface Peer {
   pubkey: string;
-  name: string;
+  profile: Profile;
   role: Role;
   lastSeen: number;
   pc: RTCPeerConnection | null;
@@ -118,8 +119,8 @@ export class Call {
     this.send({ type: 'hello', role: this.opts.role });
   }
 
-  private send(m: Omit<SignalMessage, 'v' | 'from' | 'name' | 'ts'>) {
-    const full: SignalMessage = { v: 1, from: this.pubkey, name: this.opts.name, ts: Date.now(), ...m };
+  private send(m: Omit<SignalMessage, 'v' | 'from' | 'profile' | 'ts'>) {
+    const full: SignalMessage = { v: 1, from: this.pubkey, profile: this.opts.profile, ts: Date.now(), ...m };
     const ev = finalizeEvent(
       {
         kind: SIGNAL_KIND,
@@ -167,7 +168,7 @@ export class Call {
       if (m.type === 'hello') this.helloSoon();
     }
     peer.lastSeen = Date.now();
-    peer.name = m.name;
+    peer.profile = m.profile;
     if (m.type === 'hello') {
       const role = effectiveRole(m.role, m.from, this.opts.hostPubkey);
       if (role !== peer.role) {
@@ -185,7 +186,7 @@ export class Call {
   private addPeer(m: SignalMessage): Peer {
     const peer: Peer = {
       pubkey: m.from,
-      name: m.name,
+      profile: m.profile,
       // An offer without a prior hello: assume speaker until the hello arrives.
       role: effectiveRole(m.type === 'hello' ? m.role : 'speaker', m.from, this.opts.hostPubkey),
       lastSeen: Date.now(),
@@ -374,12 +375,26 @@ export class Call {
   peerViews(): PeerView[] {
     return [...this.peers.values()].map((p) => ({
       pubkey: p.pubkey,
-      name: p.name,
+      profile: p.profile,
       role: p.role,
       state: p.state,
       stream: p.stream,
       hasVideo: !!p.stream?.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted),
     }));
+  }
+
+  /** Bytes of audio received per connected peer (used by the E2E test and for debugging). */
+  async inboundAudioBytes(): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const p of this.peers.values()) {
+      if (!p.pc) continue;
+      let bytes = 0;
+      (await p.pc.getStats()).forEach((r: any) => {
+        if (r.type === 'inbound-rtp' && r.kind === 'audio') bytes += r.bytesReceived ?? 0;
+      });
+      out[p.pubkey] = bytes;
+    }
+    return out;
   }
 
   private emit() {

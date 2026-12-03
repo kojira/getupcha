@@ -7,6 +7,7 @@ import {
   isPolite,
   joinsVoiceMesh,
   parseSignal,
+  sanitizeProfile,
   withinReplayWindow,
 } from '../../src/signal';
 
@@ -78,7 +79,7 @@ describe('roles', () => {
 });
 
 describe('parseSignal', () => {
-  const base = { v: 1, type: 'hello', from: A, name: 'x', ts: 1, role: 'speaker' };
+  const base = { v: 1, type: 'hello', from: A, profile: { name: 'x' }, ts: 1, role: 'speaker' };
   it('accepts a valid message', () => {
     expect(parseSignal(JSON.stringify(base), A)?.type).toBe('hello');
   });
@@ -92,7 +93,23 @@ describe('parseSignal', () => {
     expect(parseSignal(JSON.stringify({ ...base, type: 'offer' }), A)).toBeNull();
     expect(parseSignal(JSON.stringify({ ...base, v: 2 }), A)).toBeNull();
   });
-  it('truncates long names', () => {
-    expect(parseSignal(JSON.stringify({ ...base, name: 'y'.repeat(100) }), A)!.name).toHaveLength(40);
+  it('rejects a missing profile name', () => {
+    expect(parseSignal(JSON.stringify({ ...base, profile: { name: ' ' } }), A)).toBeNull();
+    expect(parseSignal(JSON.stringify({ ...base, profile: undefined }), A)).toBeNull();
+  });
+});
+
+describe('sanitizeProfile', () => {
+  it('truncates long names and keeps only safe optional fields', () => {
+    expect(sanitizeProfile({ name: 'y'.repeat(100) })!.name).toHaveLength(40);
+    expect(sanitizeProfile({ name: 'a', iconUrl: 'https://x.example/i.png', source: 'nostr' })).toEqual({
+      name: 'a',
+      iconUrl: 'https://x.example/i.png',
+      source: 'nostr',
+    });
+    expect(sanitizeProfile({ name: 'a', iconUrl: 'javascript:alert(1)', source: 'No Way!' })).toEqual({ name: 'a' });
+  });
+  it('never trusts a sender-claimed verified flag', () => {
+    expect(sanitizeProfile({ name: 'a', verified: true })!.verified).toBeUndefined();
   });
 });

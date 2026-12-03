@@ -48,7 +48,7 @@ call (host + speakers in a small full mesh). See "Next" below.
 
 - **Ephemeral events**, kind `21333`, tags `[["t", roomTag]]`, content =
   NIP-44(roomKey, JSON message):
-  `{ v:1, type: "hello"|"offer"|"answer"|"ice"|"bye", from, to?, name, role?, sdp?, candidate?, ts }`.
+  `{ v:1, type: "hello"|"offer"|"answer"|"ice"|"bye", from, to?, profile: {name, iconUrl?, source?}, role?, sdp?, candidate?, ts }`.
 - `from` must equal the event `pubkey` (the event is signed by that key), and
   the event signature is verified. Messages with `to` set to someone else are
   ignored.
@@ -125,6 +125,10 @@ Target: **10–30 listeners** per room, a handful of speakers.
   so about 32–48 kbps × N: ~0.5–0.7 Mbps for 15 listeners, ~1–1.5 Mbps for
   30 (plus the speaker mesh). Fine for most home/4G uplinks. The UI should
   show the listener count and warn when the host's connection looks too weak.
+- **Linked profiles**: participants are a `Profile {name, iconUrl?, source?,
+  verified?}` carried in the encrypted messages (v1 fills only `name`), so
+  showing a name/icon from Nostr, Bluesky, X, Google, Discord, GitHub… later
+  only needs a proof check that sets `verified` on the receiving side.
 - **Beyond host fan-out (only if needed)**: listeners re-forward the mixed
   stream to other listeners (a peer cascade / tree), still serverless. Open
   questions: tree building and repair when a forwarder leaves, extra latency

@@ -9,6 +9,7 @@ import { SpeakingMeter } from './speaking';
 
 const NAME_KEY = 'nostr-call:name';
 const RELAYS_KEY = 'nostr-call:relays';
+const ICE_KEY = 'nostr-call:ice';
 /** sessionStorage: the host's per-call secret key, so a reload of the host tab stays host. */
 const HOST_KEY_PREFIX = 'nostr-call:host:';
 const MAX_COMFORTABLE = 5;
@@ -25,6 +26,16 @@ function el<K extends keyof HTMLElementTagNameMap>(
   Object.assign(e, props);
   for (const c of children) e.append(c);
   return e;
+}
+
+/** Optional ICE server override (JSON array) for tests/debugging; default is public STUN. */
+function loadIceServers(): RTCIceServer[] | undefined {
+  try {
+    const v = JSON.parse(localStorage.getItem(ICE_KEY) ?? 'null');
+    return Array.isArray(v) ? v : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function loadRelays(): string[] {
@@ -232,10 +243,11 @@ function showCall(s: CallSetup) {
       keys: s.keys,
       hostPubkey: s.link.hostPubkey,
       secretKey: s.secretKey,
-      name: s.name,
+      profile: { name: s.name },
       role: s.role,
       relays: loadRelays(),
       localStream: s.localStream,
+      iceServers: loadIceServers(),
     },
     {
       onPeersChanged: render,
@@ -255,19 +267,19 @@ function showCall(s: CallSetup) {
       seen.add(p.pubkey);
       let tile = remote.get(p.pubkey);
       if (!tile) {
-        tile = makeTile(p.name, false);
+        tile = makeTile(p.profile.name, false);
         const pk = p.pubkey;
         tile.retry.onclick = () => call.retry(pk);
         tile.root.dataset.pubkey = pk;
         remote.set(pk, tile);
         tiles.append(tile.root);
       }
-      setTileName(tile, p.role === 'host' ? `${p.name} (${t.host})` : p.name);
+      setTileName(tile, p.role === 'host' ? `${p.profile.name} (${t.host})` : p.profile.name);
       tile.root.dataset.state = p.state;
       tile.stateEl.textContent =
-        p.state === 'connected' ? t.connected : p.state === 'failed' ? t.noPath(p.name) : t.connecting;
+        p.state === 'connected' ? t.connected : p.state === 'failed' ? t.noPath(p.profile.name) : t.connecting;
       tile.retry.hidden = p.state !== 'failed';
-      if (p.state === 'failed') failed.push(p.name);
+      if (p.state === 'failed') failed.push(p.profile.name);
       if (p.stream !== tile.stream) {
         tile.stream = p.stream;
         tile.meter?.stop();
