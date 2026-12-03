@@ -41,3 +41,23 @@ button:disabled { opacity: 0.5; }
 .tile .retry { position: absolute; top: 6px; right: 6px; padding: 4px 10px; min-height: 0; font-size: 0.75rem; }
 .controls { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 12px max(12px, env(safe-area-inset-bottom)); background: rgba(22, 24, 29, 0.95); display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 details summary { cursor: pointer; color: var(--muted); }
+h2 { font-size: 1rem; margin: 16px 0 8px; color: var(--muted); font-weight: 600; }
+.card h2 { margin-top: 0; }
+.small { font-size: 0.8rem; margin: 0 0 8px; }
+.pill { display: inline-block; padding: 6px 12px; border-radius: 999px; background: #111318; color: var(--muted); font-size: 0.85rem; }
+.tiles { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+.tile .remove { position: absolute; top: 6px; left: 6px; padding: 4px 10px; min-height: 0; font-size: 0.75rem; }
+.tile[data-role='host'] .avatar { background: var(--warn); color: #222; }
+.toast { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10; background: var(--ok); color: #0b2216; padding: 10px 18px; border-radius: 999px; font-weight: 600; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4); }
+.hands { list-style: none; padding: 0; margin: 0; }
+.hands li { display: flex; gap: 8px; align-items: center; padding: 6px 0; flex-wrap: wrap; }
+.hands .hand-name { flex: 1; min-width: 8em; overflow-wrap: anywhere; }
+.chat-log { list-style: none; padding: 0; margin: 0 0 8px; max-height: 40vh; overflow-y: auto; }
+.chat-log li { padding: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.chat-log .chat-name { color: var(--accent); font-weight: 600; margin-right: 8px; }
+.chat-log li.mine .chat-name { color: var(--ok); }
+.chat-log .badge { margin-left: 6px; font-size: 0.7rem; padding: 1px 6px; border-radius: 999px; background: #3a3d46; color: var(--text); font-weight: 400; }
+.chat-form { display: flex; gap: 8px; }
+.chat-form input { flex: 1; min-width: 0; }
+[hidden] { display: none !important; }
+.toast { white-space: nowrap; max-width: calc(100vw - 24px); overflow: hidden; text-overflow: ellipsis; }

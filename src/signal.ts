@@ -28,14 +28,36 @@ export function sanitizeProfile(p: unknown): Profile | null {
   return out;
 }
 
-export type SignalType = 'hello' | 'offer' | 'answer' | 'ice' | 'bye';
+export type SignalType =
+  | 'hello'
+  | 'offer'
+  | 'answer'
+  | 'ice'
+  | 'bye'
+  | 'chat'
+  | 'raise'
+  | 'lower'
+  | 'approve'
+  | 'revoke';
+
+/**
+ * Which WebRTC link a pair uses:
+ * - `mesh`: two-way voice (+ optional camera) between host and speakers;
+ * - `feed`: host → listener, one send-only mixed audio track (+ a data channel
+ *   that tells the listener who is speaking).
+ */
+export type LinkKind = 'mesh' | 'feed';
 
 export interface SignalMessage {
   v: 1;
   type: SignalType;
   /** sender pubkey (hex); must equal the event pubkey */
   from: string;
-  /** recipient pubkey; absent for broadcasts (hello, bye) */
+  /**
+   * recipient pubkey for directed messages; absent for broadcasts (hello, bye,
+   * chat). For approve/revoke it names the subject and the message is a
+   * broadcast that everyone applies.
+   */
   to?: string;
   profile: Profile;
   /** claimed role; only meaningful on hello */
@@ -43,6 +65,24 @@ export interface SignalMessage {
   sdp?: string;
   /** trickle ICE, batched to keep the relay event rate low */
   candidates?: RTCIceCandidateInit[];
+  /**
+   * offer/answer/ice: `{sdp?, candidates?}` NIP-44-encrypted with the pairwise
+   * key of sender and recipient (see room.ts `pairKey`), so only `to` can read
+   * the IP addresses inside. Unsealed by the receiver before use.
+   */
+  sealed?: string;
+  /** offer/answer/ice: which link it belongs to; absent = mesh (v1) */
+  link?: LinkKind;
+  /** chat text */
+  text?: string;
+  /** host hello: the approved speakers (the roster); ignored from anyone else */
+  speakers?: string[];
+  /** host hello: how many listeners the host currently feeds */
+  listeners?: number;
+  /** listener hello: whether the hand is raised (repairs a lost raise/lower) */
+  hand?: boolean;
+  /** hello: please (re)build our link — we pressed Retry or no offer came */
+  retry?: boolean;
   /** sender clock, ms */
   ts: number;
 }
@@ -87,7 +127,20 @@ export class EventDeduper {
   }
 }
 
-const TYPES: ReadonlySet<string> = new Set(['hello', 'offer', 'answer', 'ice', 'bye']);
+const TYPES: ReadonlySet<string> = new Set([
+  'hello',
+  'offer',
+  'answer',
+  'ice',
+  'bye',
+  'chat',
+  'raise',
+  'lower',
+  'approve',
+  'revoke',
+]);
+const HEX64 = /^[0-9a-f]{64}$/;
+export const MAX_SPEAKERS = 50;
 
 /** Parses and validates decrypted content; returns null for anything malformed. */
 export function parseSignal(json: string, eventPubkey: string): SignalMessage | null {
@@ -105,9 +158,42 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
   m.profile = profile;
   if (m.to !== undefined && typeof m.to !== 'string') return null;
   if (m.role !== undefined && !isRole(m.role)) return null;
-  if (m.type === 'ice' && !(Array.isArray(m.candidates) && m.candidates.length <= 50)) return null;
-  if ((m.type === 'offer' || m.type === 'answer') && typeof m.sdp !== 'string') return null;
+  if (m.sealed !== undefined && typeof m.sealed !== 'string') return null;
+  if (m.type === 'ice' && m.sealed === undefined && !validCandidates(m.candidates)) return null;
+  if ((m.type === 'offer' || m.type === 'answer') && m.sealed === undefined && typeof m.sdp !== 'string') return null;
+  if (m.link !== undefined && m.link !== 'mesh' && m.link !== 'feed') return null;
+  if ((m.type === 'approve' || m.type === 'revoke') && !(typeof m.to === 'string' && HEX64.test(m.to))) return null;
+  if (m.type === 'chat') {
+    const text = cleanChatText(m.text);
+    if (text === null) return null;
+    m.text = text;
+  }
+  if (m.speakers !== undefined) {
+    if (!Array.isArray(m.speakers) || m.speakers.length > MAX_SPEAKERS) return null;
+    if (!m.speakers.every((x: unknown) => typeof x === 'string' && HEX64.test(x))) return null;
+  }
+  if (m.listeners !== undefined && !(Number.isInteger(m.listeners) && m.listeners >= 0)) return null;
+  if (m.hand !== undefined && typeof m.hand !== 'boolean') return null;
+  if (m.retry !== undefined && typeof m.retry !== 'boolean') return null;
   return m as SignalMessage;
+}
+
+function validCandidates(c: unknown): c is RTCIceCandidateInit[] {
+  return Array.isArray(c) && c.length <= 50;
+}
+
+/** Validates the content of a `sealed` payload; null if malformed for the message type. */
+export function parseSealed(json: string, type: SignalType): { sdp?: string; candidates?: RTCIceCandidateInit[] } | null {
+  let x: any;
+  try {
+    x = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!x || typeof x !== 'object') return null;
+  if (type === 'ice') return validCandidates(x.candidates) ? { candidates: x.candidates } : null;
+  if (type === 'offer' || type === 'answer') return typeof x.sdp === 'string' ? { sdp: x.sdp } : null;
+  return null;
 }
 
 export type Role = 'host' | 'speaker' | 'listener';
@@ -115,13 +201,13 @@ const ROLES: ReadonlySet<string> = new Set(['host', 'speaker', 'listener']);
 
 /**
  * The role we accept for a peer. "host" is only believed from the pubkey pinned
- * in the room link; anyone else claiming host is downgraded to listener.
- * (v1 has no approval flow, so joiners self-declare "speaker"; the Next design
- * requires a host-signed approve message for that.)
+ * in the room link. "speaker" needs both the peer's own claim (it has turned
+ * its mic on) and the host's signed approval (it is in the roster). Everyone
+ * else is a listener.
  */
-export function effectiveRole(claimed: unknown, pubkey: string, hostPubkey: string | null): Role {
+export function effectiveRole(claimed: unknown, pubkey: string, hostPubkey: string | null, roster: Roster | null): Role {
   if (pubkey === hostPubkey) return 'host';
-  if (claimed === 'speaker') return 'speaker';
+  if (claimed === 'speaker' && roster?.has(pubkey)) return 'speaker';
   return 'listener';
 }
 
@@ -132,4 +218,97 @@ export function isRole(x: unknown): x is Role {
 /** Whether two participants share a direct two-way voice connection (the speakers' mesh). */
 export function joinsVoiceMesh(a: Role, b: Role): boolean {
   return a !== 'listener' && b !== 'listener';
+}
+
+/** The link a pair uses, or null when they are not connected at all (listener↔listener, listener↔speaker). */
+export function linkKind(a: Role, b: Role): LinkKind | null {
+  if (joinsVoiceMesh(a, b)) return 'mesh';
+  if ((a === 'host' && b === 'listener') || (a === 'listener' && b === 'host')) return 'feed';
+  return null;
+}
+
+/** Who sends the first offer: mesh → the smaller pubkey; feed → always the host. */
+export function offersFirst(link: LinkKind, myRole: Role, myPubkey: string, peerPubkey: string): boolean {
+  return link === 'feed' ? myRole === 'host' : isOfferer(myPubkey, peerPubkey);
+}
+
+/**
+ * The approved speakers, as decided by the host. Only messages signed by the
+ * pinned host key change it (the caller has already checked that the event
+ * signature matches `m.from`). Newer host messages win, so a delayed hello
+ * cannot undo a later approve.
+ */
+export class Roster {
+  private speakers = new Set<string>();
+  private version = 0;
+
+  constructor(readonly hostPubkey: string) {}
+
+  has(pubkey: string): boolean {
+    return this.speakers.has(pubkey);
+  }
+
+  list(): string[] {
+    return [...this.speakers];
+  }
+
+  /** Returns true if the roster changed. Messages from anyone but the host are ignored. */
+  apply(m: SignalMessage): boolean {
+    if (m.from !== this.hostPubkey) return false;
+    if (m.type !== 'approve' && m.type !== 'revoke' && !(m.type === 'hello' && m.speakers)) return false;
+    if (m.ts < this.version) return false;
+    this.version = m.ts;
+    const before = this.key();
+    if (m.type === 'approve') this.speakers.add(m.to!);
+    else if (m.type === 'revoke') this.speakers.delete(m.to!);
+    else this.speakers = new Set(m.speakers!.filter((p) => p !== this.hostPubkey));
+    return this.key() !== before;
+  }
+
+  /** The host's own edits (it is the authority, no message needed). */
+  set(pubkey: string, approved: boolean): boolean {
+    const had = this.speakers.has(pubkey);
+    if (approved) this.speakers.add(pubkey);
+    else this.speakers.delete(pubkey);
+    this.version = Date.now();
+    return had !== approved;
+  }
+
+  private key(): string {
+    return [...this.speakers].sort().join(',');
+  }
+}
+
+export const MAX_CHAT_LENGTH = 500;
+
+/**
+ * Trims chat text and drops control characters (newlines and tabs are kept);
+ * null if empty or longer than MAX_CHAT_LENGTH code points. The UI renders it
+ * with textContent only, never as HTML.
+ */
+export function cleanChatText(text: unknown): string | null {
+  if (typeof text !== 'string') return null;
+  const cleaned = text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+  if (!cleaned) return null;
+  if (Array.from(cleaned).length > MAX_CHAT_LENGTH) return null;
+  return cleaned;
+}
+
+/** Token bucket: `burst` messages at once, then one every `intervalMs`. */
+export class RateLimiter {
+  private tokens: number;
+  private last: number;
+
+  constructor(private burst = 3, private intervalMs = 1000, now: number = Date.now()) {
+    this.tokens = burst;
+    this.last = now;
+  }
+
+  take(now: number = Date.now()): boolean {
+    this.tokens = Math.min(this.burst, this.tokens + (now - this.last) / this.intervalMs);
+    this.last = now;
+    if (this.tokens < 1) return false;
+    this.tokens -= 1;
+    return true;
+  }
 }

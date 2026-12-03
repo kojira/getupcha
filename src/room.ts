@@ -76,3 +76,12 @@ export function parseRoomFragment(hash: string): RoomLink | null {
   const secret = decodeSecret(m[1]);
   return secret ? { secret, hostPubkey: m[2] } : null;
 }
+
+/**
+ * Pairwise NIP-44 key between two participants. SDP and ICE candidates (which
+ * carry IP addresses) are sealed with it inside the room-key layer, so only
+ * the intended peer can read them — not everyone who has the link.
+ */
+export function pairKey(mySecretKey: Uint8Array, peerPubkey: string): Uint8Array {
+  return nip44.getConversationKey(mySecretKey, peerPubkey);
+}

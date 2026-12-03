@@ -1,10 +1,10 @@
 import './style.css';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { Call, type PeerView } from './call';
+import { Call, type ChatMessage, type Hand, type PeerView, type SelfView } from './call';
 import { t } from './i18n';
 import { DEFAULT_RELAYS, parseRelayList, type RelayStatus } from './relays';
 import { deriveRoomKeys, formatRoomFragment, newRoomSecret, parseRoomFragment, type RoomLink } from './room';
-import type { Role } from './signal';
+import { MAX_CHAT_LENGTH, type Role } from './signal';
 import { SpeakingMeter } from './speaking';
 
 const NAME_KEY = 'nostr-call:name';
@@ -118,17 +118,12 @@ async function startCall(link: RoomLink | null, name: string) {
   // Audio playback must start from this tap (iOS Safari).
   const audioCtx = new AudioContext();
   void audioCtx.resume();
-  const localStream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    video: false,
-  });
 
   let secretKey: Uint8Array;
-  let role: Role;
+  let role: 'host' | 'listener';
   if (!link) {
     secretKey = generateSecretKey();
     link = { secret: newRoomSecret(), hostPubkey: getPublicKey(secretKey) };
-    history.replaceState(null, '', '#' + formatRoomFragment(link));
     role = 'host';
   } else {
     const saved = fromHex(sessionStorage.getItem(HOST_KEY_PREFIX + link.hostPubkey) ?? '');
@@ -136,24 +131,36 @@ async function startCall(link: RoomLink | null, name: string) {
       secretKey = saved;
       role = 'host';
     } else {
+      // Everyone but the host joins as a listener (v1 links too).
       secretKey = generateSecretKey();
-      // v1: everyone who joins is a speaker. The Next design adds listeners + approval.
-      role = 'speaker';
+      role = 'listener';
     }
   }
-  if (role === 'host') sessionStorage.setItem(HOST_KEY_PREFIX + link.hostPubkey, toHex(secretKey));
+  // Only the host needs the mic up front; listeners ask when the host approves them.
+  const localStream = role === 'host' ? await getMic() : null;
+  if (role === 'host') {
+    history.replaceState(null, '', '#' + formatRoomFragment(link));
+    sessionStorage.setItem(HOST_KEY_PREFIX + link.hostPubkey, toHex(secretKey));
+  }
 
   const keys = await deriveRoomKeys(link.secret);
   showCall({ link, name, role, secretKey, keys, localStream, audioCtx });
 }
 
+function getMic(): Promise<MediaStream> {
+  return navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    video: false,
+  });
+}
+
 interface CallSetup {
   link: RoomLink;
   name: string;
-  role: Role;
+  role: 'host' | 'listener';
   secretKey: Uint8Array;
   keys: Awaited<ReturnType<typeof deriveRoomKeys>>;
-  localStream: MediaStream;
+  localStream: MediaStream | null;
   audioCtx: AudioContext;
 }
 
@@ -165,6 +172,7 @@ interface TileParts {
   nameEl: HTMLElement;
   stateEl: HTMLElement;
   retry: HTMLButtonElement;
+  remove: HTMLButtonElement;
   meter: SpeakingMeter | null;
   stream: MediaStream | null;
 }
@@ -176,14 +184,15 @@ function makeTile(name: string, isLocal: boolean): TileParts {
   const nameEl = el('div');
   const stateEl = el('div', { className: 'state' });
   const retry = el('button', { className: 'retry', textContent: t.retry, hidden: true });
-  const root = el('div', { className: 'tile' }, avatar, video, el('div', { className: 'label' }, nameEl, stateEl), retry);
+  const remove = el('button', { className: 'remove', textContent: t.remove, hidden: true });
+  const root = el('div', { className: 'tile' }, avatar, video, el('div', { className: 'label' }, nameEl, stateEl), retry, remove);
   let audio: HTMLAudioElement | null = null;
   if (!isLocal) {
     audio = el('audio', { autoplay: true });
     audio.setAttribute('playsinline', '');
     root.append(audio);
   }
-  const parts: TileParts = { root, avatar, video, audio, nameEl, stateEl, retry, meter: null, stream: null };
+  const parts: TileParts = { root, avatar, video, audio, nameEl, stateEl, retry, remove, meter: null, stream: null };
   setTileName(parts, name);
   return parts;
 }
@@ -193,14 +202,22 @@ function setTileName(p: TileParts, name: string) {
   p.avatar.textContent = (Array.from(name)[0] ?? '?').toUpperCase();
 }
 
+function roleLabel(role: Role): string {
+  return role === 'host' ? t.host : role === 'speaker' ? t.speaker : '';
+}
+
 function showCall(s: CallSetup) {
   app.replaceChildren();
+  const isHost = s.role === 'host';
   const tiles = el('div', { className: 'tiles', id: 'tiles' });
   const banners = el('div');
+  const toast = el('div', { className: 'toast', id: 'toast', hidden: true });
   const relayLine = el('p', { className: 'muted', id: 'relays' });
-  const status = el('p', { className: 'muted', id: 'status', textContent: t.waiting });
+  const status = el('p', { className: 'muted', id: 'status', textContent: isHost ? '' : t.hostAway });
+  const listenerCount = el('span', { className: 'pill', id: 'listener-count', textContent: t.listening(0) });
+  const uploadLine = el('p', { className: 'muted', id: 'upload', hidden: true });
   const inviteUrl = location.href;
-  const copy = el('button', { textContent: t.copyLink });
+  const copy = el('button', { id: 'copy', textContent: t.copyLink });
   copy.onclick = async () => {
     try {
       if (navigator.share && /Mobi|Android|iPhone|iPad/.test(navigator.userAgent)) {
@@ -214,29 +231,72 @@ function showCall(s: CallSetup) {
       /* user cancelled */
     }
   };
-  const tapAudio = el('button', { className: 'primary', textContent: t.tapAudio, hidden: true });
+  const tapListen = el('button', { className: 'primary', id: 'tap-listen', textContent: t.tapListen, hidden: true });
 
-  const mute = el('button', { id: 'mute', textContent: t.mute });
-  const camera = el('button', { id: 'camera', textContent: t.cameraOn });
+  // The host's mixed feed (listeners only).
+  const feedAudio = el('audio', { id: 'feed-audio', autoplay: true });
+  feedAudio.setAttribute('playsinline', '');
+
+  // Raised hands (host only).
+  const handsList = el('ul', { className: 'hands', id: 'hands' });
+  const handsCard = el('div', { className: 'card', hidden: !isHost }, el('h2', { textContent: t.hands }), handsList);
+
+  // Chat.
+  const chatLog = el('ol', { className: 'chat-log', id: 'chat-log' });
+  const chatInput = el('input', { id: 'chat-input', placeholder: t.chatPlaceholder, maxLength: MAX_CHAT_LENGTH, autocomplete: 'off' });
+  const chatSend = el('button', { id: 'chat-send', textContent: t.send });
+  const chatHint = el('p', { className: 'muted small', id: 'chat-hint', textContent: t.chatNote });
+  const chatForm = el('form', { className: 'chat-form' }, chatInput, chatSend);
+  const chatCard = el('div', { className: 'card chat' }, el('h2', { textContent: t.chat }), chatHint, chatLog, chatForm);
+
+  // Controls.
+  const hand = el('button', { id: 'hand', textContent: t.raiseHand, hidden: isHost });
+  const startSpeak = el('button', { className: 'primary', id: 'start-speaking', textContent: t.startSpeaking, hidden: true });
+  const stopSpeak = el('button', { id: 'stop-speaking', textContent: t.stopSpeaking, hidden: true });
+  const mute = el('button', { id: 'mute', textContent: t.mute, hidden: !isHost });
+  const camera = el('button', { id: 'camera', textContent: t.cameraOn, hidden: !isHost });
   const leave = el('button', { className: 'danger', id: 'leave', textContent: t.leave });
 
   app.append(
     el('h1', { textContent: t.title }),
-    el('div', { className: 'card' }, el('p', { className: 'muted', textContent: t.shareHint }), el('div', { className: 'row' }, copy, tapAudio)),
+    el(
+      'div',
+      { className: 'card' },
+      el('p', { className: 'muted', textContent: t.shareHint, hidden: !isHost }),
+      el('div', { className: 'row' }, copy, listenerCount, tapListen),
+      uploadLine,
+    ),
+    toast,
     banners,
+    el('h2', { textContent: t.stage }),
     status,
     tiles,
+    feedAudio,
+    handsCard,
+    chatCard,
     relayLine,
     el('p', { className: 'muted', textContent: t.privacy }),
-    el('div', { className: 'controls' }, mute, camera, leave),
+    el('div', { className: 'controls' }, hand, startSpeak, stopSpeak, mute, camera, leave),
   );
+  copy.hidden = !isHost;
 
-  const local = makeTile(`${s.name} (${t.you}${s.role === 'host' ? ' · ' + t.host : ''})`, true);
+  let localStream = s.localStream;
+  const local = makeTile(`${s.name} (${t.you}${isHost ? ' · ' + t.host : ''})`, true);
   local.root.dataset.state = 'connected';
-  local.meter = new SpeakingMeter(s.audioCtx, s.localStream);
+  local.root.hidden = !isHost;
+  if (localStream) local.meter = new SpeakingMeter(s.audioCtx, localStream);
   tiles.append(local.root);
 
   const remote = new Map<string, TileParts>();
+  /** listeners: who the host says is speaking */
+  let speakingFromHost = new Set<string>();
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  function showToast(text: string) {
+    toast.textContent = text;
+    toast.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast.hidden = true), 5000);
+  }
 
   const call = new Call(
     {
@@ -246,7 +306,8 @@ function showCall(s: CallSetup) {
       profile: { name: s.name },
       role: s.role,
       relays: loadRelays(),
-      localStream: s.localStream,
+      localStream,
+      audioCtx: s.audioCtx,
       iceServers: loadIceServers(),
     },
     {
@@ -255,44 +316,108 @@ function showCall(s: CallSetup) {
         relayLine.textContent = t.relayStatus(list.filter((r) => r.status === 'open').length, list.length);
         relayLine.title = list.map((r) => `${r.url}: ${r.status}`).join('\n');
       },
+      onSelfChanged: renderSelf,
+      onChat: addChat,
+      onHands: renderHands,
+      onSpeaking: (pks) => (speakingFromHost = new Set(pks)),
+      onFeedStats: (st) => {
+        uploadLine.hidden = st.connected === 0;
+        uploadLine.textContent = t.upload(st.uploadKbps, st.connected);
+        weak = st.weak;
+        renderBanners();
+      },
     },
   );
   (window as any).__nostrCall = call; // for the E2E test and debugging
 
+  let weak = false;
+  let failed: string[] = [];
+  let stageCount = 1;
+  function renderBanners() {
+    banners.replaceChildren();
+    if (stageCount > MAX_COMFORTABLE) banners.append(el('div', { className: 'banner', textContent: t.tooMany(stageCount) }));
+    if (weak) banners.append(el('div', { className: 'banner', id: 'weak-uplink', textContent: t.weakUplink }));
+    for (const n of failed) banners.append(el('div', { className: 'banner error', textContent: t.noPath(n) }));
+  }
+
+  let lastRole: Role = s.role;
+  function renderSelf(self: SelfView) {
+    const speaking = self.role !== 'listener';
+    if (lastRole === 'speaker' && self.role === 'listener') {
+      // Revoked by the host (or we stepped down): stop the mic and camera.
+      stopLocalMedia();
+      if (!stepping) showToast(t.revoked);
+    }
+    if (self.approved && !approvedShown) showToast(t.canSpeak);
+    approvedShown = self.approved;
+    stepping = false;
+    lastRole = self.role;
+    hand.hidden = isHost || speaking || self.approved;
+    hand.textContent = self.handRaised ? t.lowerHand : t.raiseHand;
+    hand.classList.toggle('on', self.handRaised);
+    startSpeak.hidden = !self.approved;
+    stopSpeak.hidden = self.role !== 'speaker';
+    mute.hidden = !speaking;
+    camera.hidden = !speaking;
+    local.root.hidden = !speaking;
+    setTileName(local, `${s.name} (${t.you}${speaking ? ' · ' + roleLabel(self.role) : ''})`);
+    listenerCount.textContent = t.listening(self.listenerCount);
+    if (!isHost && self.handRaised) status.textContent = t.handRaised;
+    render(call.peerViews());
+  }
+  let approvedShown = false;
+  let stepping = false;
+
   function render(peers: PeerView[]) {
-    const voice = peers.filter((p) => p.role !== 'listener');
+    const me = call.role;
+    // The stage: host and speakers. Listeners are only counted.
+    const stage = peers.filter((p) => p.role !== 'listener');
     const seen = new Set<string>();
-    const failed: string[] = [];
-    for (const p of voice) {
+    failed = [];
+    let feed: PeerView | undefined;
+    for (const p of stage) {
       seen.add(p.pubkey);
       let tile = remote.get(p.pubkey);
       if (!tile) {
         tile = makeTile(p.profile.name, false);
         const pk = p.pubkey;
         tile.retry.onclick = () => call.retry(pk);
+        tile.remove.onclick = () => call.revoke(pk);
         tile.root.dataset.pubkey = pk;
         remote.set(pk, tile);
         tiles.append(tile.root);
       }
-      setTileName(tile, p.role === 'host' ? `${p.profile.name} (${t.host})` : p.profile.name);
-      tile.root.dataset.state = p.state;
-      tile.stateEl.textContent =
-        p.state === 'connected' ? t.connected : p.state === 'failed' ? t.noPath(p.profile.name) : t.connecting;
-      tile.retry.hidden = p.state !== 'failed';
-      if (p.state === 'failed') failed.push(p.profile.name);
-      if (p.stream !== tile.stream) {
-        tile.stream = p.stream;
+      setTileName(tile, `${p.profile.name}${p.role === 'host' ? ` (${t.host})` : ''}`);
+      tile.root.dataset.role = p.role;
+      tile.remove.hidden = !(isHost && p.role === 'speaker');
+      const linked = p.link !== null;
+      tile.root.dataset.state = linked ? p.state : 'connected';
+      tile.stateEl.textContent = !linked
+        ? ''
+        : p.state === 'connected'
+          ? t.connected
+          : p.state === 'failed'
+            ? t.noPath(p.profile.name)
+            : t.connecting;
+      tile.retry.hidden = !(linked && p.state === 'failed');
+      if (linked && p.state === 'failed') failed.push(p.profile.name);
+      if (p.link === 'feed') feed = p;
+      // Mesh audio plays from the tile; the feed plays from the one feed element.
+      const meshStream = p.link === 'mesh' ? p.stream : null;
+      if (meshStream !== tile.stream) {
+        tile.stream = meshStream;
         tile.meter?.stop();
-        tile.meter = p.stream ? new SpeakingMeter(s.audioCtx, p.stream) : null;
-        tile.video.srcObject = p.stream;
+        tile.meter = meshStream ? new SpeakingMeter(s.audioCtx, meshStream) : null;
+        tile.video.srcObject = meshStream;
         if (tile.audio) {
-          tile.audio.srcObject = p.stream;
-          tile.audio.play().catch(() => (tapAudio.hidden = false));
+          tile.audio.srcObject = meshStream;
+          if (meshStream) tile.audio.play().catch(() => (tapListen.hidden = false));
         }
       }
-      if (tile.meter && p.stream) tile.meter.refresh();
-      tile.video.hidden = !p.hasVideo;
-      if (p.hasVideo) tile.video.play().catch(() => {});
+      if (tile.meter && meshStream) tile.meter.refresh();
+      const hasVideo = p.link === 'mesh' && p.hasVideo;
+      tile.video.hidden = !hasVideo;
+      if (hasVideo) tile.video.play().catch(() => {});
     }
     for (const [pk, tile] of remote) {
       if (!seen.has(pk)) {
@@ -301,23 +426,113 @@ function showCall(s: CallSetup) {
         remote.delete(pk);
       }
     }
-    const total = voice.length + 1;
-    status.textContent = voice.length === 0 ? t.waiting : '';
-    banners.replaceChildren();
-    if (total > MAX_COMFORTABLE) banners.append(el('div', { className: 'banner', textContent: t.tooMany(total) }));
-    for (const n of failed) banners.append(el('div', { className: 'banner error', textContent: t.noPath(n) }));
+    const feedStream = feed?.stream ?? null;
+    if (feedAudio.srcObject !== feedStream) {
+      feedAudio.srcObject = feedStream;
+      if (feedStream) feedAudio.play().catch(() => (tapListen.hidden = false));
+    }
+    if (isHost) listenerCount.textContent = t.listening(peers.filter((p) => p.role === 'listener').length);
+    const hostHere = isHost || peers.some((p) => p.role === 'host');
+    if (!isHost && !call.selfView().handRaised) status.textContent = hostHere ? '' : t.hostAway;
+    stageCount = stage.length + (me === 'listener' ? 0 : 1);
+    renderBanners();
   }
 
-  tapAudio.onclick = () => {
-    void s.audioCtx.resume();
-    for (const tile of remote.values()) tile.audio?.play().catch(() => {});
-    tapAudio.hidden = true;
+  function renderHands(hands: Hand[]) {
+    handsList.replaceChildren();
+    if (hands.length === 0) handsList.append(el('li', { className: 'muted', textContent: t.noHands }));
+    for (const h of hands) {
+      const approve = el('button', { className: 'primary approve', textContent: t.approve });
+      const dismiss = el('button', { className: 'dismiss', textContent: t.dismiss });
+      approve.onclick = () => call.approve(h.pubkey);
+      dismiss.onclick = () => call.dismissHand(h.pubkey);
+      const li = el('li', {}, el('span', { className: 'hand-name', textContent: `✋ ${h.profile.name}` }), approve, dismiss);
+      li.dataset.pubkey = h.pubkey;
+      handsList.append(li);
+    }
+  }
+  renderHands([]);
+
+  function addChat(m: ChatMessage) {
+    const who = el('span', { className: 'chat-name', textContent: m.mine ? `${m.name} (${t.you})` : m.name });
+    if (m.role !== 'listener') who.append(el('span', { className: 'badge', textContent: roleLabel(m.role) }));
+    // textContent only: chat is never parsed as HTML.
+    const li = el('li', {}, who, el('span', { className: 'chat-text', textContent: m.text }));
+    if (m.mine) li.className = 'mine';
+    chatLog.append(li);
+    while (chatLog.children.length > 200) chatLog.firstElementChild!.remove();
+    chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
+  chatForm.onsubmit = (e) => {
+    e.preventDefault();
+    if (!chatInput.value.trim()) return;
+    if (call.sendChat(chatInput.value)) {
+      chatInput.value = '';
+      chatHint.textContent = t.chatNote;
+    } else {
+      chatHint.textContent = t.chatTooFast;
+    }
   };
 
-  const speakingLoop = setInterval(() => {
-    for (const tile of [local, ...remote.values()]) {
-      tile.root.classList.toggle('speaking', !!tile.meter?.isSpeaking());
+  tapListen.onclick = () => {
+    void s.audioCtx.resume();
+    feedAudio.play().catch(() => {});
+    for (const tile of remote.values()) tile.audio?.play().catch(() => {});
+    tapListen.hidden = true;
+  };
+
+  hand.onclick = () => call.setHandRaised(!call.selfView().handRaised);
+
+  startSpeak.onclick = async () => {
+    startSpeak.disabled = true;
+    try {
+      // Inside the tap: mic permission prompt and audio unlock (iOS).
+      void s.audioCtx.resume();
+      localStream = await getMic();
+      local.meter?.stop();
+      local.meter = new SpeakingMeter(s.audioCtx, localStream);
+      muted = false;
+      mute.textContent = t.mute;
+      mute.classList.remove('on');
+      call.startSpeaking(localStream);
+    } catch {
+      banners.append(el('div', { className: 'banner error', textContent: t.micError }));
+    } finally {
+      startSpeak.disabled = false;
     }
+  };
+  stopSpeak.onclick = () => {
+    stepping = true;
+    call.stopSpeaking();
+  };
+
+  function stopLocalMedia() {
+    camTrack?.stop();
+    camTrack = null;
+    local.video.hidden = true;
+    local.video.srcObject = null;
+    camera.textContent = t.cameraOn;
+    camera.classList.remove('on');
+    if (!isHost && localStream) {
+      for (const tr of localStream.getTracks()) tr.stop();
+      localStream = null;
+      local.meter?.stop();
+      local.meter = null;
+    }
+  }
+
+  const speakingLoop = setInterval(() => {
+    const now: string[] = [];
+    const localSpeaking = !!local.meter?.isSpeaking() && !muted;
+    local.root.classList.toggle('speaking', localSpeaking);
+    if (localSpeaking) now.push(call.pubkey);
+    for (const [pk, tile] of remote) {
+      const on = tile.meter ? tile.meter.isSpeaking() : speakingFromHost.has(pk);
+      tile.root.classList.toggle('speaking', on);
+      if (on && tile.meter) now.push(pk);
+    }
+    if (isHost) call.setSpeaking(now);
   }, 100);
 
   let muted = false;
@@ -357,7 +572,7 @@ function showCall(s: CallSetup) {
     call.leave();
     clearInterval(speakingLoop);
     camTrack?.stop();
-    for (const tr of s.localStream.getTracks()) tr.stop();
+    for (const tr of localStream?.getTracks() ?? []) tr.stop();
     void s.audioCtx.close();
   }
   leave.onclick = () => {

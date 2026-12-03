@@ -21,6 +21,8 @@ function matches(f: Filter, ev: any): boolean {
 export interface TestRelay {
   url: string;
   eventCount(): number;
+  /** Delivers an event to all matching subscriptions as if a client had published it. */
+  inject(ev: any): void;
   close(): Promise<void>;
 }
 
@@ -30,6 +32,14 @@ export async function startTestRelay(opts: { requireAuth?: boolean } = {}): Prom
   await new Promise<void>((r) => wss.once('listening', () => r()));
   const subs = new Map<WebSocket, Map<string, Filter[]>>();
   let count = 0;
+
+  function fanOut(ev: any) {
+    for (const [client, s] of subs) {
+      for (const [id, filters] of s) {
+        if (filters.some((f) => matches(f, ev))) client.send(JSON.stringify(['EVENT', id, ev]));
+      }
+    }
+  }
 
   wss.on('connection', (ws) => {
     subs.set(ws, new Map());
@@ -65,11 +75,7 @@ export async function startTestRelay(opts: { requireAuth?: boolean } = {}): Prom
         ws.send(JSON.stringify(['OK', ev?.id, ok, ok ? '' : 'invalid: bad signature']));
         if (!ok) return;
         count++;
-        for (const [client, s] of subs) {
-          for (const [id, filters] of s) {
-            if (filters.some((f) => matches(f, ev))) client.send(JSON.stringify(['EVENT', id, ev]));
-          }
-        }
+        fanOut(ev);
       }
     });
     ws.on('close', () => subs.delete(ws));
@@ -79,6 +85,7 @@ export async function startTestRelay(opts: { requireAuth?: boolean } = {}): Prom
   return {
     url: `ws://127.0.0.1:${port}`,
     eventCount: () => count,
+    inject: (ev) => fanOut(ev),
     close: () =>
       new Promise((r) => {
         for (const c of wss.clients) c.terminate();

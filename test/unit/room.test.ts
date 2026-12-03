@@ -74,3 +74,16 @@ describe('encryptSignal / decryptSignal', () => {
     expect(encryptSignal(key, 'x')).not.toBe(encryptSignal(key, 'x'));
   });
 });
+
+describe('pairKey', () => {
+  it('is symmetric between two participants and differs for a third', async () => {
+    const { generateSecretKey, getPublicKey } = await import('nostr-tools/pure');
+    const { pairKey } = await import('../../src/room');
+    const a = generateSecretKey();
+    const b = generateSecretKey();
+    const c = generateSecretKey();
+    const ab = pairKey(a, getPublicKey(b));
+    expect(pairKey(b, getPublicKey(a))).toEqual(ab);
+    expect(pairKey(c, getPublicKey(a))).not.toEqual(ab);
+  });
+});
