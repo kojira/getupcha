@@ -195,6 +195,9 @@ button.chip.count span { min-width: 1ch; text-align: left; }
 }
 .top-bar h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top-actions { display: flex; align-items: center; gap: 0; flex: none; }
+/* the app mark (Home): a 36px disc in a 48px touch target, before the title */
+.home-logo { width: var(--touch); height: var(--touch); min-height: var(--touch); padding: 0; margin-left: calc(-1 * var(--sp-2)); flex: none; }
+.home-logo svg { width: 36px; height: 36px; display: block; }
 
 /* start screen */
 #app.start-view { max-width: 560px; margin: 0 auto; min-height: 100dvh; padding-bottom: calc(var(--sp-4) + var(--safe-b)); }
@@ -244,6 +247,13 @@ details summary:hover { background: color-mix(in srgb, var(--md-primary) 8%, tra
 .stage-top:has(> :not([hidden]):not(:empty)) { padding-bottom: var(--sp-2); }
 .notices { display: flex; flex-direction: column; gap: var(--sp-1); width: 100%; align-items: center; }
 .notices:empty { display: none; }
+/* not the host: "ended or not started yet" with Keep waiting / Back to top */
+.host-ended {
+  width: 100%; padding: var(--sp-3) var(--sp-4); border-radius: var(--shape-md); text-align: center;
+  background: var(--md-surface-container-high); color: var(--md-on-surface);
+}
+.host-ended p { margin: 0; }
+.host-ended .row { justify-content: center; }
 .stage-status[data-stage='live'] { color: var(--md-success); border-color: currentColor; }
 .stage-status[data-stage='trouble'] { color: var(--md-warning); border-color: currentColor; }
 

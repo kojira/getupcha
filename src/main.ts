@@ -30,6 +30,7 @@ import { SpeakingMeter } from './speaking';
 import { icon, iconButton, setIcon, setLabel, type IconName } from './icons';
 import { initTheme, nextThemePref, type ThemePref } from './theme';
 import { encodeBackground, type BgImage } from './background';
+import { logoButton } from './logo';
 
 // localStorage keys keep the first project name so saved names/settings survive the rename.
 const NAME_KEY = 'nostr-call:name';
@@ -60,6 +61,12 @@ function themeButton(): HTMLButtonElement {
   syncThemeButton(b, theme.pref());
   b.onclick = () => theme.set(nextThemePref(theme.pref()));
   return b;
+}
+
+/** The start screen with no room (create mode), and no room in the address bar. */
+function goTop() {
+  history.replaceState(null, '', location.pathname + location.search);
+  showStart(null);
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -548,7 +555,7 @@ function showStart(link: RoomLink | null, error?: string) {
   const settingsBtn = iconButton('settings', t.settings, { id: 'settings-button' });
   settingsBtn.onclick = () => settings.open();
   app.append(
-    el('header', { className: 'top-bar' }, heading, el('div', { className: 'top-actions' }, themeButton(), infoBtn, settingsBtn)),
+    el('header', { className: 'top-bar' }, logoButton(t.home, goTop), heading, el('div', { className: 'top-actions' }, themeButton(), infoBtn, settingsBtn)),
     el(
       'div',
       { className: 'start-body' },
@@ -805,6 +812,16 @@ function showCall(s: CallSetup) {
   copy.onclick = share;
   copyText.onclick = share;
   const tapListen = el('button', { className: 'btn filled', id: 'tap-listen', type: 'button', textContent: t.tapListen, hidden: true });
+  // Not the host: no host hello for a while, or the host left → "ended or not started yet".
+  const backToTop = el('button', { className: 'btn filled', id: 'back-to-top', type: 'button', textContent: t.backToTop });
+  const keepWaiting = el('button', { className: 'btn text', id: 'keep-waiting', type: 'button', textContent: t.keepWaiting });
+  const hostEnded = el(
+    'div',
+    { className: 'host-ended', id: 'host-ended', hidden: true },
+    el('p', { className: 'body-medium', id: 'host-ended-text', textContent: t.hostEnded }),
+    el('div', { className: 'row' }, keepWaiting, backToTop),
+  );
+  hostEnded.setAttribute('role', 'status');
 
   // The host's mixed feed (listeners only).
   const feedAudio = el('audio', { id: 'feed-audio', autoplay: true });
@@ -910,13 +927,19 @@ function showCall(s: CallSetup) {
     el(
       'header',
       { className: 'top-bar' },
+      logoButton(t.home, async () => {
+        if (await confirmDialog(t.leaveHomeTitle, t.leaveHomeBody, t.leave)) {
+          exitRoom();
+          goTop();
+        }
+      }),
       heading,
       el('div', { className: 'top-actions' }, listenerCount, modeButton, handsButton, copy, themeButton(), infoBtn),
     ),
     el(
       'section',
       { className: 'stage', id: 'stage' },
-      el('div', { className: 'stage-top' }, status, stageStatus, stageRetry, tapListen, notices),
+      el('div', { className: 'stage-top' }, status, stageStatus, stageRetry, tapListen, notices, hostEnded),
       tiles,
     ),
     chatSection,
@@ -963,6 +986,38 @@ function showCall(s: CallSetup) {
   let hostMicReady = false;
   let camTrack: MediaStreamTrack | null = null;
 
+  const timeouts = parseConnectTimeouts(localStorage.getItem(TIMEOUTS_KEY));
+  /**
+   * Not the host: show "ended or not started yet" after `hostGoneMs` without
+   * the host since joining (or since Keep waiting), and at once when a host we
+   * had leaves (bye or hello timeout). The host showing up clears it.
+   */
+  let hostWasHere = false;
+  let hostGoneTimer: ReturnType<typeof setTimeout> | null = null;
+  const setHostEnded = (on: boolean) => {
+    hostEnded.hidden = !on;
+    if (on) status.hidden = true;
+    else if (status.textContent) status.hidden = false;
+  };
+  const armHostGone = () => {
+    if (hostGoneTimer) clearTimeout(hostGoneTimer);
+    hostGoneTimer = setTimeout(() => setHostEnded(true), timeouts.hostGoneMs);
+  };
+  function trackHost(here: boolean) {
+    if (here) {
+      if (hostGoneTimer) clearTimeout(hostGoneTimer);
+      hostGoneTimer = null;
+      if (!hostEnded.hidden) setHostEnded(false);
+    } else if (hostWasHere) {
+      if (hostGoneTimer) clearTimeout(hostGoneTimer);
+      hostGoneTimer = null;
+      setHostEnded(true);
+    } else if (!hostGoneTimer && hostEnded.hidden) {
+      armHostGone();
+    }
+    if (!hostEnded.hidden) status.hidden = true;
+    hostWasHere = here;
+  }
   const call = new Call(
     {
       keys: s.keys,
@@ -978,7 +1033,7 @@ function showCall(s: CallSetup) {
       localStream,
       audioCtx: s.audioCtx,
       iceServers: loadIceServers(),
-      connectTimeouts: parseConnectTimeouts(localStorage.getItem(TIMEOUTS_KEY)),
+      connectTimeouts: timeouts,
     },
     {
       onPeersChanged: render,
@@ -1212,10 +1267,20 @@ function showCall(s: CallSetup) {
     renderAudience();
     const hostHere = isHost || peers.some((p) => p.role === 'host');
     if (!isHost && !call.selfView().handRaised) setStatus(hostHere ? '' : t.hostAway);
+    if (!isHost) trackHost(hostHere);
     stageCount = stage.length + (me === 'listener' && !call.selfView().approved ? 0 : 1);
     renderBanners();
     layoutStage();
   }
+
+  keepWaiting.onclick = () => {
+    setHostEnded(false);
+    armHostGone();
+  };
+  backToTop.onclick = () => {
+    exitRoom();
+    goTop();
+  };
 
   function renderAudience() {
     const a = call.audience();
@@ -1429,15 +1494,21 @@ function showCall(s: CallSetup) {
     for (const tr of localStream?.getTracks() ?? []) tr.stop();
     void s.audioCtx.close();
   }
-  leave.onclick = () => {
+  /** Leaves the room (the normal leave) and forgets it; the caller shows the next screen. */
+  function exitRoom() {
+    if (hostGoneTimer) clearTimeout(hostGoneTimer);
+    for (const sheet of [...openSheets]) sheet.close();
     doLeave();
     removeEventListener('pagehide', doLeave);
     history.replaceState(null, '', location.pathname + location.search);
     document.title = t.title;
     setRoomBackground(bgLayer, null);
+  }
+  leave.onclick = () => {
+    exitRoom();
     app.className = 'start-view';
     app.replaceChildren(
-      el('header', { className: 'top-bar' }, el('h1', { className: 'title-large', textContent: t.title })),
+      el('header', { className: 'top-bar' }, logoButton(t.home, goTop), el('h1', { className: 'title-large', textContent: t.title })),
       el(
         'div',
         { className: 'start-body' },

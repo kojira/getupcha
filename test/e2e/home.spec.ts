@@ -1,0 +1,131 @@
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { formatRoomFragment, newRoomSecret } from '../../src/room';
+import { startTestRelay, type TestRelay } from './relay';
+
+// The app mark (Home) in every top bar, and the "ended or not started yet" state for listeners.
+let relay: TestRelay;
+test.beforeAll(async () => {
+  relay = await startTestRelay({ requireAuth: true });
+});
+test.afterAll(async () => relay?.close());
+
+async function openPage(browser: Browser, name: string, url = './', timeouts?: object): Promise<Page> {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await ctx.addInitScript(
+    ([relayUrl, n, tm]) => {
+      localStorage.setItem('nostr-call:relays', relayUrl);
+      localStorage.setItem('nostr-call:name', n);
+      localStorage.setItem('nostr-call:ice', '[]');
+      if (tm) localStorage.setItem('nostr-call:timeouts', tm);
+    },
+    [relay.url, name, timeouts ? JSON.stringify(timeouts) : ''],
+  );
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message));
+  await page.goto(url);
+  return page;
+}
+
+/** The logo is the first thing in the top bar, at its left edge, with the Home label. */
+async function expectLogoTopLeft(page: Page) {
+  const logo = page.locator('#home-logo');
+  await expect(logo).toBeVisible();
+  await expect(logo).toHaveAttribute('aria-label', /^(Home|トップへ)$/);
+  expect(await page.locator('.top-bar > :first-child').getAttribute('id')).toBe('home-logo');
+  const box = (await logo.boundingBox())!;
+  const title = (await page.locator('#room-title').boundingBox())!;
+  expect(box.x).toBeLessThan(16);
+  expect(box.y).toBeLessThan(16);
+  expect(box.x + box.width).toBeLessThanOrEqual(title.x);
+  const mark = (await logo.locator('svg').boundingBox())!;
+  expect(mark.width).toBeGreaterThanOrEqual(32);
+  expect(mark.width).toBeLessThanOrEqual(36);
+}
+
+/** A room link whose host never shows up. */
+function orphanLink() {
+  const hostPubkey = getPublicKey(generateSecretKey());
+  return './#' + formatRoomFragment({ secret: newRoomSecret(), hostPubkey, mode: 'named-host' });
+}
+
+test('the logo on the start screen with a room link goes to the top (create mode, no hash)', async ({ browser }) => {
+  const page = await openPage(browser, 'Ann', orphanLink());
+  await expect(page.locator('#go')).toHaveText(/Join and listen|参加/);
+  await expectLogoTopLeft(page);
+  await page.click('#home-logo');
+  await expect(page.locator('#room-name')).toBeVisible();
+  await expect(page.locator('#mode-picker')).toBeVisible();
+  expect(new URL(page.url()).hash).toBe('');
+});
+
+test('in a room the logo asks first: Cancel stays, confirming leaves to the top', async ({ browser }) => {
+  const host = await openPage(browser, 'Hal');
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+  const listener = await openPage(browser, 'Lou', host.url());
+  await listener.click('#go');
+  await expect(listener.locator('#leave')).toBeVisible();
+  await expectLogoTopLeft(host);
+  await expectLogoTopLeft(listener);
+
+  await listener.click('#home-logo');
+  await expect(listener.locator('#confirm-dialog')).toBeVisible();
+  await expect(listener.locator('#confirm-title')).toHaveText(/Leave and go to the top page\?|配信から退出してトップに戻りますか？/);
+  await listener.click('#confirm-cancel');
+  await expect(listener.locator('#confirm-dialog')).toHaveCount(0);
+  await expect(listener.locator('#leave')).toBeVisible();
+  expect(new URL(listener.url()).hash).not.toBe('');
+
+  await listener.click('#home-logo');
+  await listener.click('#confirm-ok');
+  await expect(listener.locator('#room-name')).toBeVisible();
+  await expect(listener.locator('#leave')).toHaveCount(0);
+  expect(new URL(listener.url()).hash).toBe('');
+  // It was the normal leave: the host no longer counts this listener.
+  await expect(host.locator('#listener-count')).toHaveText('0', { timeout: 15_000 });
+});
+
+test('a listener whose host closes the page sees the ended state; Back to top goes to the start screen without the hash', async ({ browser }) => {
+  const host = await openPage(browser, 'Hope');
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+  const listener = await openPage(browser, 'Lin', host.url(), { hostGoneMs: 3000 });
+  await listener.click('#go');
+  await expect(listener.locator('.tile[data-role="host"]')).toBeVisible({ timeout: 15_000 });
+  await expect(listener.locator('#host-ended')).toBeHidden();
+  await host.close({ runBeforeUnload: true });
+  await expect(listener.locator('#host-ended')).toBeVisible({ timeout: 15_000 });
+  await expect(listener.locator('#host-ended-text')).toHaveText(/This broadcast has ended or hasn't started yet|この配信は終了したか、まだ始まっていません/);
+  await expect(listener.locator('#keep-waiting')).toBeVisible();
+  await listener.click('#back-to-top');
+  await expect(listener.locator('#room-name')).toBeVisible();
+  expect(new URL(listener.url()).hash).toBe('');
+});
+
+test('a listener on a link whose host never comes sees the ended state; Keep waiting hides it until the timeout again', async ({ browser }) => {
+  const listener = await openPage(browser, 'Max', orphanLink(), { hostGoneMs: 2000 });
+  await listener.click('#go');
+  await expect(listener.locator('#status')).toBeVisible();
+  await expect(listener.locator('#host-ended')).toBeVisible({ timeout: 10_000 });
+  await expect(listener.locator('#back-to-top')).toBeVisible();
+  await listener.click('#keep-waiting');
+  await expect(listener.locator('#host-ended')).toBeHidden();
+  await expect(listener.locator('#host-ended')).toBeVisible({ timeout: 10_000 });
+});
+
+test('the ended state clears when the host shows up after all', async ({ browser }) => {
+  // The host's tab reloads (same session key): the listener waits past the timeout, then the host is back.
+  const host = await openPage(browser, 'Hugo');
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+  const invite = host.url();
+  const listener = await openPage(browser, 'Liv', invite, { hostGoneMs: 2000 });
+  await listener.click('#go');
+  await expect(listener.locator('.tile[data-role="host"]')).toBeVisible({ timeout: 15_000 });
+  await host.reload();
+  await expect(listener.locator('#host-ended')).toBeVisible({ timeout: 15_000 });
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+  await expect(listener.locator('#host-ended')).toBeHidden({ timeout: 20_000 });
+});

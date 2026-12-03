@@ -13,6 +13,8 @@ export interface ConnectTimeouts {
   noOfferMs: number;
   /** ICE still `checking` with a remote candidate this recent counts as progress: keep waiting */
   recentCandidateMs: number;
+  /** room view, not the host: no host hello for this long since joining → "ended or not started" */
+  hostGoneMs: number;
 }
 
 export const DEFAULT_CONNECT_TIMEOUTS: ConnectTimeouts = {
@@ -20,6 +22,7 @@ export const DEFAULT_CONNECT_TIMEOUTS: ConnectTimeouts = {
   retryMs: 30_000,
   noOfferMs: 60_000,
   recentCandidateMs: 10_000,
+  hostGoneMs: 20_000,
 };
 
 /** Reads a partial override (JSON object of positive numbers); anything else is ignored. */

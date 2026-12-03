@@ -55,7 +55,7 @@ describe('connectVerdict', () => {
   });
 
   it('uses the given timeouts', () => {
-    const t = { giveUpMs: 1000, retryMs: 500, noOfferMs: 800, recentCandidateMs: 100 };
+    const t = { giveUpMs: 1000, retryMs: 500, noOfferMs: 800, recentCandidateMs: 100, hostGoneMs: 2000 };
     expect(connectVerdict({ ...base, elapsedMs: 1000 }, t)).toBe('retry');
     expect(connectVerdict({ ...base, retried: true, elapsedMs: 500 }, t)).toBe('fail');
     expect(connectVerdict({ ...base, hasPc: false, elapsedMs: 800 }, t)).toBe('retry');
@@ -68,8 +68,9 @@ describe('parseConnectTimeouts', () => {
     expect(parseConnectTimeouts('not json')).toEqual(T);
     expect(parseConnectTimeouts('[1,2]')).toEqual(T);
     expect(parseConnectTimeouts('{"giveUpMs":5000,"retryMs":-1,"noOfferMs":"x"}')).toEqual({ ...T, giveUpMs: 5000 });
+    expect(parseConnectTimeouts('{"hostGoneMs":3000}')).toEqual({ ...T, hostGoneMs: 3000 });
   });
   it('defaults are 60 s / 30 s retry / 60 s no offer / 10 s recent candidate', () => {
-    expect(T).toEqual({ giveUpMs: 60_000, retryMs: 30_000, noOfferMs: 60_000, recentCandidateMs: 10_000 });
+    expect(T).toEqual({ giveUpMs: 60_000, retryMs: 30_000, noOfferMs: 60_000, recentCandidateMs: 10_000, hostGoneMs: 20_000 });
   });
 });
