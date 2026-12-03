@@ -1,0 +1,103 @@
+// Signalling message format and the rules that do not depend on WebRTC.
+
+export type SignalType = 'hello' | 'offer' | 'answer' | 'ice' | 'bye';
+
+export interface SignalMessage {
+  v: 1;
+  type: SignalType;
+  /** sender pubkey (hex); must equal the event pubkey */
+  from: string;
+  /** recipient pubkey; absent for broadcasts (hello, bye) */
+  to?: string;
+  name: string;
+  /** claimed role; only meaningful on hello */
+  role?: Role;
+  sdp?: string;
+  candidate?: RTCIceCandidateInit | null;
+  /** sender clock, ms */
+  ts: number;
+}
+
+/** Events older (or further in the future) than this are dropped. */
+export const REPLAY_WINDOW_SEC = 120;
+
+/** The peer with the lexicographically smaller pubkey makes the first offer. */
+export function isOfferer(myPubkey: string, peerPubkey: string): boolean {
+  return myPubkey < peerPubkey;
+}
+
+/** In Perfect Negotiation the larger pubkey yields on glare. */
+export function isPolite(myPubkey: string, peerPubkey: string): boolean {
+  return myPubkey > peerPubkey;
+}
+
+export function withinReplayWindow(createdAtSec: number, nowMs: number = Date.now()): boolean {
+  return Math.abs(nowMs / 1000 - createdAtSec) <= REPLAY_WINDOW_SEC;
+}
+
+/** Remembers event ids for the replay window; `seen()` returns true for repeats. */
+export class EventDeduper {
+  private ids = new Map<string, number>();
+  constructor(private ttlMs: number = REPLAY_WINDOW_SEC * 2 * 1000) {}
+
+  seen(id: string, nowMs: number = Date.now()): boolean {
+    if (this.ids.has(id)) return true;
+    this.ids.set(id, nowMs);
+    if (this.ids.size > 512) this.prune(nowMs);
+    return false;
+  }
+
+  prune(nowMs: number = Date.now()): void {
+    for (const [id, t] of this.ids) {
+      if (nowMs - t > this.ttlMs) this.ids.delete(id);
+    }
+  }
+
+  get size(): number {
+    return this.ids.size;
+  }
+}
+
+const TYPES: ReadonlySet<string> = new Set(['hello', 'offer', 'answer', 'ice', 'bye']);
+
+/** Parses and validates decrypted content; returns null for anything malformed. */
+export function parseSignal(json: string, eventPubkey: string): SignalMessage | null {
+  let m: any;
+  try {
+    m = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!m || m.v !== 1 || !TYPES.has(m.type)) return null;
+  if (m.from !== eventPubkey) return null;
+  if (typeof m.name !== 'string' || typeof m.ts !== 'number') return null;
+  if (m.to !== undefined && typeof m.to !== 'string') return null;
+  if (m.role !== undefined && !isRole(m.role)) return null;
+  if ((m.type === 'offer' || m.type === 'answer') && typeof m.sdp !== 'string') return null;
+  m.name = m.name.slice(0, 40);
+  return m as SignalMessage;
+}
+
+export type Role = 'host' | 'speaker' | 'listener';
+const ROLES: ReadonlySet<string> = new Set(['host', 'speaker', 'listener']);
+
+/**
+ * The role we accept for a peer. "host" is only believed from the pubkey pinned
+ * in the room link; anyone else claiming host is downgraded to listener.
+ * (v1 has no approval flow, so joiners self-declare "speaker"; the Next design
+ * requires a host-signed approve message for that.)
+ */
+export function effectiveRole(claimed: unknown, pubkey: string, hostPubkey: string | null): Role {
+  if (pubkey === hostPubkey) return 'host';
+  if (claimed === 'speaker') return 'speaker';
+  return 'listener';
+}
+
+export function isRole(x: unknown): x is Role {
+  return typeof x === 'string' && ROLES.has(x);
+}
+
+/** Whether two participants share a direct two-way voice connection (the speakers' mesh). */
+export function joinsVoiceMesh(a: Role, b: Role): boolean {
+  return a !== 'listener' && b !== 'listener';
+}

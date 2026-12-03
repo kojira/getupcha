@@ -1,0 +1,78 @@
+// Room secret → room tag + room key, and signalling encryption.
+import * as nip44 from 'nostr-tools/nip44';
+
+export const SIGNAL_KIND = 21333;
+const HKDF_SALT = new TextEncoder().encode('nostr-call/v1');
+
+export interface RoomKeys {
+  /** hex, used as the `t` tag on relays */
+  tag: string;
+  /** 32-byte NIP-44 v2 conversation key */
+  key: Uint8Array;
+}
+
+export function newRoomSecret(): Uint8Array {
+  return crypto.getRandomValues(new Uint8Array(32));
+}
+
+export function encodeSecret(secret: Uint8Array): string {
+  let s = '';
+  for (const b of secret) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** Returns null if the string is not a base64url-encoded 32-byte secret. */
+export function decodeSecret(text: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(text)) return null;
+  const bin = atob(text.replace(/-/g, '+').replace(/_/g, '/') + '=');
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.length === 32 ? out : null;
+}
+
+async function hkdf(secret: Uint8Array, info: string, length: number): Promise<Uint8Array> {
+  const base = await crypto.subtle.importKey('raw', secret as BufferSource, 'HKDF', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt: HKDF_SALT, info: new TextEncoder().encode(info) },
+    base,
+    length * 8,
+  );
+  return new Uint8Array(bits);
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function deriveRoomKeys(secret: Uint8Array): Promise<RoomKeys> {
+  if (secret.length !== 32) throw new Error('room secret must be 32 bytes');
+  const [tag, key] = await Promise.all([hkdf(secret, 'tag', 16), hkdf(secret, 'enc', 32)]);
+  return { tag: toHex(tag), key };
+}
+
+export function encryptSignal(key: Uint8Array, plaintext: string): string {
+  return nip44.encrypt(plaintext, key);
+}
+
+/** Throws if the payload was not made with this key. */
+export function decryptSignal(key: Uint8Array, payload: string): string {
+  return nip44.decrypt(payload, key);
+}
+
+/** What the URL fragment carries: the room secret and the host's per-call pubkey. */
+export interface RoomLink {
+  secret: Uint8Array;
+  hostPubkey: string;
+}
+
+export function formatRoomFragment(link: RoomLink): string {
+  return `${encodeSecret(link.secret)}.${link.hostPubkey}`;
+}
+
+/** Parses `#<base64url secret>.<host pubkey hex>`; returns null if malformed. */
+export function parseRoomFragment(hash: string): RoomLink | null {
+  const m = /^#?([A-Za-z0-9_-]{43})\.([0-9a-f]{64})$/.exec(hash);
+  if (!m) return null;
+  const secret = decodeSecret(m[1]);
+  return secret ? { secret, hostPubkey: m[2] } : null;
+}
