@@ -4,7 +4,27 @@ import { Call, type ChatMessage, type Hand, type PeerView, type SelfView } from 
 import { t } from './i18n';
 import { DEFAULT_RELAYS, parseRelayList, type RelayStatus } from './relays';
 import { MAX_ROOM_NAME_LENGTH, cleanRoomName, deriveRoomKeys, formatRoomFragment, newRoomSecret, parseRoomFragment, type RoomLink, type RoomMode } from './room';
-import { MAX_CHAT_LENGTH, type Role } from './signal';
+import { MAX_CHAT_LENGTH, type Profile, type Role } from './signal';
+import { BLUESKY_BINDING_COLLECTION, roomTagHash, type IdentityProof } from './identity';
+import {
+  blueskyAccount,
+  cleanupExpiredBindings,
+  finishBlueskyLogin,
+  isOAuthCallback,
+  joinAsAccount,
+  loadLogin,
+  loginBunker,
+  loginLabel,
+  loginNip07,
+  logout,
+  makeBlueskyProof,
+  makeNostrProof,
+  nip07,
+  setJoinAsAccount,
+  startBlueskyLogin,
+  startNostrConnect,
+  type StoredLogin,
+} from './login';
 import { SpeakingMeter } from './speaking';
 
 // localStorage keys keep the first project name so saved names/settings survive the rename.
@@ -133,6 +153,149 @@ function modePicker(): { root: HTMLElement; value(): RoomMode } {
   };
 }
 
+/**
+ * "Join as": Guest (name only, the default) or the logged-in account, plus
+ * the optional logins: Nostr (NIP-07 extension, NIP-46 bunker:// or
+ * nostrconnect:// QR over the room relays) and Bluesky (OAuth).
+ */
+function identityPanel(onChange: () => void): { root: HTMLElement; useAccount(): StoredLogin | null } {
+  const root = el('fieldset', { className: 'identity', id: 'identity' });
+  const status = el('div', { className: 'banner error', id: 'login-error', hidden: true });
+  let connectAbort: AbortController | null = null;
+
+  const fail = (e: unknown) => {
+    console.warn('login failed', e);
+    status.textContent = t.loginFailed;
+    status.hidden = false;
+  };
+
+  function render() {
+    connectAbort?.abort();
+    connectAbort = null;
+    root.replaceChildren(el('legend', { textContent: t.joinAs }));
+    const login = loadLogin();
+    const useAcct = !!login && joinAsAccount();
+    const guest = el('input', { type: 'radio', name: 'join-as', value: 'guest', id: 'join-guest', checked: !useAcct });
+    root.append(el('label', { className: 'radio' }, guest, t.joinAsGuest));
+    guest.onchange = () => setJoinAsAccount(false);
+    if (login) {
+      const acct = el('input', { type: 'radio', name: 'join-as', value: 'account', id: 'join-account', checked: useAcct });
+      acct.onchange = () => setJoinAsAccount(true);
+      const out = el('button', { id: 'logout', className: 'small-btn', type: 'button', textContent: login.method === 'nip46' ? t.disconnect : t.logout });
+      out.onclick = async () => {
+        await logout();
+        render();
+        onChange();
+      };
+      root.append(el('label', { className: 'radio' }, acct, t.joinAsAccount(loginLabel(login))), el('div', { className: 'row' }, out));
+      if (login.method === 'bluesky') root.append(el('p', { className: 'muted small', textContent: t.blueskyRecordNote }));
+    } else {
+      // Nostr
+      const nostrBox = el('div', { className: 'login-box' }, el('h3', { textContent: t.loginNostr }));
+      const ext = el('button', { id: 'login-nostr', type: 'button', textContent: t.loginNostrExtension, hidden: !nip07() });
+      ext.onclick = async () => {
+        try {
+          await loginNip07();
+          render();
+          onChange();
+        } catch (e) {
+          fail(e);
+        }
+      };
+      // Extensions may inject window.nostr a moment after load.
+      if (!nip07()) setTimeout(() => (ext.hidden = !nip07()), 800);
+      const bunkerInput = el('input', { id: 'bunker-uri', placeholder: t.loginBunkerPlaceholder, autocomplete: 'off' });
+      const bunkerBtn = el('button', { id: 'login-bunker', type: 'button', textContent: t.loginBunker });
+      bunkerBtn.onclick = async () => {
+        bunkerBtn.disabled = true;
+        try {
+          await loginBunker(bunkerInput.value);
+          render();
+          onChange();
+        } catch (e) {
+          fail(e);
+        } finally {
+          bunkerBtn.disabled = false;
+        }
+      };
+      const qrBox = el('div', { className: 'qr', id: 'nostrconnect', hidden: true });
+      const connectBtn = el('button', { id: 'login-nostrconnect', type: 'button', textContent: t.loginNostrConnect });
+      connectBtn.onclick = async () => {
+        connectAbort?.abort();
+        const ac = new AbortController();
+        connectAbort = ac;
+        try {
+          const { uri, wait } = await startNostrConnect(loadRelays(), ac.signal);
+          const { default: qrcode } = await import('qrcode-generator');
+          const qr = qrcode(0, 'L');
+          qr.addData(uri);
+          qr.make();
+          const img = el('img', { src: qr.createDataURL(4, 2), alt: 'nostrconnect QR' });
+          const linkA = el('a', { href: uri, textContent: uri, className: 'link' });
+          const cancel = el('button', { type: 'button', textContent: t.cancel });
+          cancel.onclick = () => {
+            ac.abort();
+            qrBox.hidden = true;
+          };
+          qrBox.replaceChildren(el('p', { className: 'muted small', textContent: t.nostrConnectHint }), img, linkA, cancel);
+          qrBox.hidden = false;
+          await wait;
+          if (!ac.signal.aborted) {
+            render();
+            onChange();
+          }
+        } catch (e) {
+          if (!ac.signal.aborted) fail(e);
+        }
+      };
+      nostrBox.append(el('div', { className: 'row' }, ext), el('div', { className: 'row' }, bunkerInput, bunkerBtn), el('div', { className: 'row' }, connectBtn), qrBox);
+      // Bluesky
+      const handle = el('input', { id: 'bsky-handle', placeholder: t.blueskyHandlePlaceholder, autocomplete: 'username' as AutoFill });
+      const bsky = el('button', { id: 'login-bluesky', type: 'button', textContent: t.loginBluesky });
+      bsky.onclick = async () => {
+        if (!handle.value.trim()) return handle.focus();
+        bsky.disabled = true;
+        try {
+          await startBlueskyLogin(handle.value);
+          // Normally we are on the Bluesky login page by now; a stubbed login (tests) returns here.
+          render();
+          onChange();
+        } catch (e) {
+          fail(e);
+        } finally {
+          bsky.disabled = false;
+        }
+      };
+      const bskyBox = el(
+        'div',
+        { className: 'login-box' },
+        el('h3', { textContent: t.loginBluesky }),
+        el('div', { className: 'row' }, handle, bsky),
+        el('p', { className: 'muted small', textContent: t.blueskyRecordNote }),
+      );
+      root.append(
+        el(
+          'details',
+          { className: 'logins', id: 'logins' },
+          el('summary', { textContent: `${t.loginNostr} / ${t.loginBluesky}` }),
+          el('p', { className: 'muted small', textContent: t.loginOptional }),
+          nostrBox,
+          bskyBox,
+        ),
+      );
+    }
+    root.append(el('p', { className: 'muted small', id: 'identity-note', textContent: t.identityNote }), status);
+  }
+  render();
+  return {
+    root,
+    useAccount: () => {
+      const login = loadLogin();
+      return login && (root.querySelector('#join-account') as HTMLInputElement | null)?.checked ? login : null;
+    },
+  };
+}
+
 function showStart(link: RoomLink | null, error?: string) {
   app.replaceChildren();
   const name = nameField();
@@ -142,6 +305,7 @@ function showStart(link: RoomLink | null, error?: string) {
     : el('input', { id: 'room-name', placeholder: t.roomNamePlaceholder, maxLength: MAX_ROOM_NAME_LENGTH, autocomplete: 'off' });
   const heading = el('h1', { id: 'room-title' });
   setRoomTitle(heading, link?.name);
+  const identity = identityPanel(() => {});
   const go = el('button', { className: 'primary', id: 'go', textContent: link ? t.joinCall : t.newCall });
   const errorBox = el('div', { className: 'banner error', hidden: !error, textContent: error ?? '' });
   go.onclick = async () => {
@@ -149,7 +313,7 @@ function showStart(link: RoomLink | null, error?: string) {
     localStorage.setItem(NAME_KEY, n);
     go.disabled = true;
     try {
-      await startCall(link, n, picker?.value() ?? 'named-host', cleanRoomName(roomNameInput?.value ?? '') ?? '');
+      await startCall(link, n, picker?.value() ?? 'named-host', cleanRoomName(roomNameInput?.value ?? '') ?? '', identity.useAccount());
     } catch (e) {
       console.error(e);
       errorBox.textContent = t.micError;
@@ -169,6 +333,7 @@ function showStart(link: RoomLink | null, error?: string) {
       ...(roomNameInput ? [el('label', { htmlFor: 'room-name', textContent: t.roomName }), roomNameInput] : []),
       el('label', { htmlFor: 'name', textContent: t.yourName }),
       name,
+      identity.root,
       picker ? picker.root : modeInfo(link!.mode),
       el('p'),
       go,
@@ -179,7 +344,7 @@ function showStart(link: RoomLink | null, error?: string) {
   );
 }
 
-async function startCall(link: RoomLink | null, name: string, newMode: RoomMode, newRoomName: string) {
+async function startCall(link: RoomLink | null, name: string, newMode: RoomMode, newRoomName: string, login: StoredLogin | null) {
   // Audio playback must start from this tap (iOS Safari).
   const audioCtx = new AudioContext();
   void audioCtx.resume();
@@ -209,7 +374,7 @@ async function startCall(link: RoomLink | null, name: string, newMode: RoomMode,
   }
 
   const keys = await deriveRoomKeys(link.secret);
-  showCall({ link: link!, name, role, secretKey, keys, localStream, audioCtx });
+  showCall({ link: link!, name, role, secretKey, keys, localStream, audioCtx, login });
 }
 
 function getMic(): Promise<MediaStream> {
@@ -227,6 +392,8 @@ interface CallSetup {
   keys: Awaited<ReturnType<typeof deriveRoomKeys>>;
   localStream: MediaStream | null;
   audioCtx: AudioContext;
+  /** the account to attach to this room; null = guest */
+  login: StoredLogin | null;
 }
 
 interface TileParts {
@@ -262,9 +429,32 @@ function makeTile(name: string, isLocal: boolean): TileParts {
   return parts;
 }
 
-function setTileName(p: TileParts, name: string) {
-  p.nameEl.textContent = name;
-  p.avatar.textContent = (Array.from(name)[0] ?? '?').toUpperCase();
+function setTileName(p: TileParts, name: string, profile?: Profile) {
+  p.nameEl.replaceChildren(name);
+  if (profile?.verified) p.nameEl.append(verifiedBadge(profile));
+  const icon = profile?.verified ? profile.iconUrl : undefined;
+  const current = p.avatar.querySelector('img')?.getAttribute('src') ?? undefined;
+  if (icon && icon !== current) p.avatar.replaceChildren(avatarImg(icon));
+  else if (!icon) p.avatar.textContent = (Array.from(name)[0] ?? '?').toUpperCase();
+}
+
+/** ✓ + handle for a profile whose proof we checked ourselves. */
+function verifiedBadge(p: Profile): HTMLElement {
+  const b = el('span', { className: 'verified', textContent: `✓ ${p.handle ?? ''}`.trim() });
+  b.title = t.verifiedTitle(p.source === 'bluesky' ? 'Bluesky' : 'Nostr', p.handle ?? '');
+  b.dataset.source = p.source ?? '';
+  return b;
+}
+
+/**
+ * An account icon: https only (checked when verifying), no referrer, size
+ * fixed by CSS. Loading it shows our IP to the image host (documented).
+ */
+function avatarImg(url: string): HTMLImageElement {
+  const img = el('img', { src: url, alt: '', className: 'avatar-img', referrerPolicy: 'no-referrer', loading: 'lazy', decoding: 'async' });
+  img.setAttribute('referrerpolicy', 'no-referrer');
+  img.onerror = () => img.remove();
+  return img;
 }
 
 function roleLabel(role: Role): string {
@@ -288,6 +478,7 @@ function showCall(s: CallSetup) {
   let roomMode = s.link.mode;
   let modeBox = modeInfo(roomMode);
   const uploadLine = el('p', { className: 'muted', id: 'upload', hidden: true });
+  const identityLine = el('p', { className: 'muted small', id: 'identity-line', hidden: !s.login });
   const inviteUrl = location.href;
   const copy = el('button', { id: 'copy', textContent: t.copyLink });
   copy.onclick = async () => {
@@ -341,6 +532,7 @@ function showCall(s: CallSetup) {
       audienceLine,
       uploadLine,
       modeBox,
+      identityLine,
     ),
     toast,
     banners,
@@ -406,6 +598,8 @@ function showCall(s: CallSetup) {
       onHands: renderHands,
       onSpeaking: (pks) => (speakingFromHost = new Set(pks)),
       onJoined: (name) => addSystemLine(t.joined(name)),
+      onVerified: (pk, profile) => onVerified(pk, profile),
+      onRevealed: () => void attachIdentity(),
       onFeedStats: (st) => {
         uploadLine.hidden = st.connected === 0;
         uploadLine.textContent = t.upload(st.uploadKbps, st.connected);
@@ -415,6 +609,52 @@ function showCall(s: CallSetup) {
     },
   );
   (window as any).__nostrCall = call; // for the E2E test and debugging
+
+  // Linked account: build this room's proof. Nostr signs at once (nothing is
+  // published); Bluesky writes its record only when our name may go out (in
+  // an anonymous room: the first chat or raised hand).
+  let identityStarted = false;
+  let blueskyRkey: string | null = null;
+  async function attachIdentity() {
+    const login = s.login;
+    if (!login || identityStarted || leftRoom) return;
+    if (login.method === 'bluesky' && !call.identityWanted()) return;
+    identityStarted = true;
+    try {
+      const roomHash = await roomTagHash(s.keys.key);
+      let proof: IdentityProof;
+      if (login.method === 'bluesky') {
+        const acct = await blueskyAccount(login);
+        void cleanupExpiredBindings(acct);
+        const r = await makeBlueskyProof(acct, login.handle, s.keys.key, call.pubkey, roomHash);
+        proof = r.proof;
+        blueskyRkey = r.rkey;
+        if (leftRoom) return void removeBlueskyRecord();
+      } else {
+        proof = await makeNostrProof(login, call.pubkey, roomHash);
+      }
+      call.setIdentity(proof);
+      identityLine.textContent = t.loggedInAs(loginLabel(login));
+      identityLine.dataset.state = 'attached';
+    } catch (e) {
+      console.warn('identity', e);
+      identityLine.textContent = t.identityFailed;
+      identityLine.dataset.state = 'failed';
+    }
+  }
+  /** Best effort: delete our Bluesky binding record when we leave. */
+  function removeBlueskyRecord() {
+    const login = s.login;
+    const rkey = blueskyRkey;
+    blueskyRkey = null;
+    if (!rkey || login?.method !== 'bluesky') return;
+    void blueskyAccount(login)
+      .then((a) => a.deleteRecord(BLUESKY_BINDING_COLLECTION, rkey))
+      .catch(() => {});
+  }
+  let leftRoom = false;
+  if (s.login) identityLine.textContent = t.loggedInAs(loginLabel(s.login));
+  void attachIdentity();
 
   let weak = false;
   let failed: string[] = [];
@@ -506,7 +746,7 @@ function showCall(s: CallSetup) {
         remote.set(pk, tile);
         tiles.append(tile.root);
       }
-      setTileName(tile, `${p.profile.name}${p.role === 'host' ? ` (${t.host})` : ''}`);
+      setTileName(tile, `${p.profile.name}${p.role === 'host' ? ` (${t.host})` : ''}`, p.profile);
       tile.root.dataset.role = p.role;
       tile.root.dataset.stage = p.stage ?? '';
       tile.remove.hidden = !(isHost && p.stage !== null);
@@ -580,7 +820,9 @@ function showCall(s: CallSetup) {
       const dismiss = el('button', { className: 'dismiss', textContent: t.dismiss });
       approve.onclick = () => call.approve(h.pubkey);
       dismiss.onclick = () => call.dismissHand(h.pubkey);
-      const li = el('li', {}, el('span', { className: 'hand-name', textContent: `✋ ${h.profile.name}` }), approve, dismiss);
+      const handName = el('span', { className: 'hand-name', textContent: `✋ ${h.profile.name}` });
+      if (h.profile.verified) handName.append(verifiedBadge(h.profile));
+      const li = el('li', {}, handName, approve, dismiss);
       li.dataset.pubkey = h.pubkey;
       handsList.append(li);
     }
@@ -588,14 +830,30 @@ function showCall(s: CallSetup) {
   renderHands([]);
 
   function addChat(m: ChatMessage) {
-    const who = el('span', { className: 'chat-name', textContent: m.mine ? `${m.name} (${t.you})` : m.name });
-    if (m.role !== 'listener') who.append(el('span', { className: 'badge', textContent: roleLabel(m.role) }));
+    const who = el('span', { className: 'chat-name' });
+    renderChatName(who, m.mine ? `${m.name} (${t.you})` : m.name, m.role, m.verified ? { name: m.name, verified: true, ...m.verified } : undefined);
     // textContent only: chat is never parsed as HTML.
     const li = el('li', {}, who, el('span', { className: 'chat-text', textContent: m.text }));
+    li.dataset.from = m.from;
+    li.dataset.role = m.role;
     if (m.mine) li.className = 'mine';
     chatLog.append(li);
     while (chatLog.children.length > 200) chatLog.firstElementChild!.remove();
     chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
+  function renderChatName(who: HTMLElement, name: string, role: Role, verified?: Profile) {
+    who.replaceChildren(name);
+    if (verified) who.append(verifiedBadge(verified));
+    if (role !== 'listener') who.append(el('span', { className: 'badge', textContent: roleLabel(role) }));
+  }
+
+  /** A proof checked after the lines were shown: add ✓ (and the account name) to that person's chat lines. */
+  function onVerified(pubkey: string, profile: Profile) {
+    for (const li of chatLog.querySelectorAll<HTMLLIElement>('li[data-from]')) {
+      if (li.dataset.from !== pubkey || li.classList.contains('mine')) continue;
+      renderChatName(li.querySelector('.chat-name')!, profile.name, (li.dataset.role as Role) ?? 'listener', profile);
+    }
   }
 
   function addSystemLine(text: string) {
@@ -712,6 +970,8 @@ function showCall(s: CallSetup) {
   };
 
   function doLeave() {
+    leftRoom = true;
+    removeBlueskyRecord();
     call.leave();
     clearInterval(speakingLoop);
     camTrack?.stop();
@@ -744,4 +1004,11 @@ addEventListener('hashchange', () => {
   // Pasting a different invite link into the address bar of an idle start page.
   if (!(window as any).__nostrCall) route();
 });
-route();
+
+if (isOAuthCallback()) {
+  // Back from the Bluesky login page: finish the login, put the room link back, then show the start screen.
+  app.replaceChildren(el('h1', { textContent: t.title }), el('p', { className: 'muted', textContent: t.connecting }));
+  finishBlueskyLogin()
+    .catch((e) => console.warn('bluesky login', e))
+    .finally(route);
+} else route();

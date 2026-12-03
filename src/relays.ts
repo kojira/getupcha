@@ -9,6 +9,7 @@ const RATE_LIMIT_PAUSE_MS = 60_000;
 /** Recently published events kept so one rejected with `auth-required:` can be resent after AUTH. */
 const RECENT_SENT_MAX = 64;
 const SUB_ID = 'call';
+let queryCounter = 0;
 
 export const AUTH_KIND = 22242;
 
@@ -65,6 +66,8 @@ export class RelayConn {
   /** events rejected with auth-required: resend after AUTH succeeds */
   private awaitingAuth: Event[] = [];
   private recentSent = new Map<string, Event>();
+  /** one-shot queries (e.g. a kind 0 lookup) by subscription id */
+  private queries = new Map<string, { filter: Filter; onEvent: (ev: Event) => void; onDone: () => void; needsAuth: boolean }>();
 
   constructor(
     readonly url: string,
@@ -98,6 +101,7 @@ export class RelayConn {
       this.status = 'open';
       this.onStatus();
       this.sendReq();
+      for (const [id, q] of this.queries) this.raw(['REQ', id, q.filter]);
     };
     ws.onmessage = (msg) => this.onMessage(msg.data);
     ws.onclose = () => {
@@ -127,16 +131,25 @@ export class RelayConn {
     }
     if (!Array.isArray(data)) return;
     const [type] = data;
-    if (type === 'EVENT' && data[2]) this.onEvent(data[2], this.url);
+    if (type === 'EVENT' && data[2]) {
+      const q = this.queries.get(data[1]);
+      if (q) q.onEvent(data[2]);
+      else if (data[1] === SUB_ID) this.onEvent(data[2], this.url);
+    } else if (type === 'EOSE' && this.queries.has(data[1])) this.endQuery(data[1]);
     else if (type === 'AUTH' && typeof data[1] === 'string') this.answerAuth(data[1]);
     else if (type === 'OK') this.onOk(String(data[1] ?? ''), data[2] === true, String(data[3] ?? ''));
     else if (type === 'CLOSED') {
       const reason = String(data[2] ?? '');
+      const q = this.queries.get(data[1]);
       if (data[1] === SUB_ID && isAuthRequired(reason)) {
         this.reqNeedsAuth = true;
         // Already authenticated (e.g. the CLOSED raced our AUTH): just ask again.
         if (this.authed) this.retryAfterAuth();
-      } else console.warn(`relay ${this.url} CLOSED: ${reason}`);
+      } else if (q && isAuthRequired(reason) && !q.needsAuth) {
+        q.needsAuth = true;
+        if (this.authed) this.retryAfterAuth();
+      } else if (q) this.endQuery(data[1], false);
+      else console.warn(`relay ${this.url} CLOSED: ${reason}`);
     } else if (type === 'NOTICE') console.warn(`relay ${this.url} NOTICE: ${data.slice(1).join(' ')}`);
   }
 
@@ -179,6 +192,31 @@ export class RelayConn {
       this.sendReq();
     }
     for (const ev of this.awaitingAuth.splice(0)) this.send(ev);
+    for (const [id, q] of this.queries) {
+      if (!q.needsAuth) continue;
+      this.raw(['REQ', id, q.filter]);
+    }
+  }
+
+  /**
+   * One-shot REQ on this relay (answers AUTH like the main subscription);
+   * `onDone` runs on EOSE, CLOSED or `cancelQuery`.
+   */
+  query(id: string, filter: Filter, onEvent: (ev: Event) => void, onDone: () => void) {
+    this.queries.set(id, { filter, onEvent, onDone, needsAuth: false });
+    this.raw(['REQ', id, filter]);
+  }
+
+  cancelQuery(id: string) {
+    if (this.queries.has(id)) this.endQuery(id);
+  }
+
+  private endQuery(id: string, sendClose = true) {
+    const q = this.queries.get(id);
+    if (!q) return;
+    this.queries.delete(id);
+    if (sendClose) this.raw(['CLOSE', id]);
+    q.onDone();
   }
 
   private scheduleReconnect() {
@@ -239,6 +277,38 @@ export class RelayPool {
     let n = 0;
     for (const c of this.conns) if (c.send(ev)) n++;
     return n;
+  }
+
+  /**
+   * One-shot query on our relays only (no others): collects events until every
+   * relay has sent EOSE/CLOSED or `timeoutMs` passes.
+   */
+  query(filter: Filter, timeoutMs = 4000): Promise<Event[]> {
+    const id = `q${++queryCounter}`;
+    const out = new Map<string, Event>();
+    return new Promise((resolve) => {
+      let pending = this.conns.length;
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        for (const c of this.conns) c.cancelQuery(id);
+        resolve([...out.values()]);
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      if (pending === 0) finish();
+      for (const c of this.conns) {
+        c.query(
+          id,
+          filter,
+          (ev) => out.set(ev.id, ev),
+          () => {
+            if (--pending <= 0) finish();
+          },
+        );
+      }
+    });
   }
 
   openCount(): number {

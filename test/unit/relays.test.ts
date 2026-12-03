@@ -110,3 +110,34 @@ describe('NIP-42 AUTH', () => {
     expect(conn.send(ev2)).toBe(false);
   });
 });
+
+describe('one-shot query (kind 0 lookups on the room relays)', () => {
+  it('sends its own REQ, collects events for it only, and closes on EOSE', () => {
+    const { sock, conn, received } = setup();
+    const got: Event[] = [];
+    let done = 0;
+    conn.query('q1', { kinds: [0], authors: ['ab'.repeat(32)], limit: 1 }, (ev) => got.push(ev), () => done++);
+    expect(sock.sent.at(-1)).toEqual(['REQ', 'q1', { kinds: [0], authors: ['ab'.repeat(32)], limit: 1 }]);
+    const ev = finalizeEvent({ kind: 0, created_at: 1, tags: [], content: '{}' }, generateSecretKey());
+    sock.receive(['EVENT', 'q1', ev]);
+    expect(got).toHaveLength(1);
+    expect(received).toHaveLength(0);
+    sock.receive(['EOSE', 'q1']);
+    expect(done).toBe(1);
+    expect(sock.sent.at(-1)).toEqual(['CLOSE', 'q1']);
+  });
+
+  it('is resent after AUTH when the relay closes it with auth-required:', () => {
+    const { sock, conn } = setup();
+    let done = 0;
+    conn.query('q2', { kinds: [0] }, () => {}, () => done++);
+    sock.receive(['CLOSED', 'q2', 'auth-required: please']);
+    expect(done).toBe(0);
+    sock.receive(['AUTH', 'c']);
+    const authEv = sock.sent.find((m) => m[0] === 'AUTH')[1];
+    sock.receive(['OK', authEv.id, true, '']);
+    expect(sock.sent.filter((m) => m[0] === 'REQ' && m[1] === 'q2')).toHaveLength(2);
+    sock.receive(['CLOSED', 'q2', 'error: nope']);
+    expect(done).toBe(1);
+  });
+});

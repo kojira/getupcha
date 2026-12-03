@@ -1,0 +1,12 @@
+{
+  "client_id": "https://kojira.github.io/getupcha/client-metadata.json",
+  "client_name": "getupcha",
+  "client_uri": "https://kojira.github.io/getupcha/",
+  "redirect_uris": ["https://kojira.github.io/getupcha/"],
+  "scope": "atproto repo:io.github.kojira.getupcha.binding",
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none",
+  "application_type": "web",
+  "dpop_bound_access_tokens": true
+}

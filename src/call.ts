@@ -3,6 +3,7 @@
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import type { Event } from 'nostr-tools/core';
 import * as nip44 from 'nostr-tools/nip44';
+import { IdentityVerifier, type IdentityProof, type VerifiedIdentity } from './identity';
 import { Mixer } from './mixer';
 import { RelayPool, type RelayStatus } from './relays';
 import { SIGNAL_KIND, decryptSignal, encryptSignal, pairKey, stricterMode, type RoomKeys, type RoomMode } from './room';
@@ -103,6 +104,8 @@ export interface ChatMessage {
   id: string;
   from: string;
   name: string;
+  /** set once the author's identity proof has been checked by us (may arrive later: `onVerified`) */
+  verified?: { source: string; handle: string };
   role: Role;
   text: string;
   ts: number;
@@ -160,6 +163,10 @@ export interface CallOptions {
   relays: string[];
   /** the host's mic; listeners have none until they start speaking */
   localStream: MediaStream | null;
+  /** our proof binding this call key to an account (Nostr/Bluesky login); absent = guest */
+  identity?: IdentityProof | null;
+  /** fetch used to verify Bluesky proofs (plc.directory, the PDS, the public AppView); default `fetch` */
+  fetch?: (url: string, init?: RequestInit) => Promise<Response>;
   /** used by the host to mix the listener feed */
   audioCtx?: AudioContext;
   iceServers?: RTCIceServer[];
@@ -176,6 +183,10 @@ export interface CallEvents {
   onFeedStats?(s: FeedStats): void;
   /** `named-everyone` rooms: a listener joined (from the host's participant list) */
   onJoined?(name: string): void;
+  /** we checked someone's identity proof: show ✓ + handle (and the account name/icon) */
+  onVerified?(pubkey: string, profile: Profile): void;
+  /** anonymous room: we chatted or raised a hand for the first time, so our identity may go out now */
+  onRevealed?(): void;
 }
 
 interface Peer {
@@ -249,6 +260,10 @@ export class Call {
   private announced = new Set<string>();
   /** since when each approved person has been `invited` (not started speaking) */
   private invitedSince = new Map<string, number>();
+  private identity: IdentityProof | null;
+  private verifier: IdentityVerifier;
+  /** identities we have verified ourselves, by call pubkey */
+  private verified = new Map<string, VerifiedIdentity>();
 
   constructor(private opts: CallOptions, private events: CallEvents) {
     this.sk = opts.secretKey ?? generateSecretKey();
@@ -256,6 +271,7 @@ export class Call {
     this.claim = opts.role;
     this.mode = opts.mode;
     this.roomName = opts.roomName ?? '';
+    this.identity = opts.identity ?? null;
     this.localStream = opts.localStream;
     this.roster = new Roster(opts.hostPubkey);
     if (this.claim === 'host') {
@@ -278,6 +294,16 @@ export class Call {
       // NIP-42 AUTH is answered with the same throwaway per-call key.
       (tmpl) => finalizeEvent(tmpl, this.sk),
     );
+    const fetchFn = opts.fetch ?? ((url: string, init?: RequestInit) => fetch(url, init));
+    this.verifier = new IdentityVerifier({
+      roomKey: opts.keys.key,
+      fetch: fetchFn,
+      // Profiles come from the room relays only (no other relays, no indexers).
+      queryMetadata: async (pubkey) => {
+        const evs = await this.pool.query({ kinds: [0], authors: [pubkey], limit: 1 }, 4000);
+        return evs.filter((e) => e.pubkey === pubkey).sort((a, b) => b.created_at - a.created_at)[0] ?? null;
+      },
+    });
     this.helloTimer = setInterval(() => this.sendHello(), HELLO_INTERVAL_MS);
     this.sweepTimer = setInterval(() => this.sweep(), 5_000);
   }
@@ -320,6 +346,59 @@ export class Call {
     }, STAGE_TROUBLE_MS);
   }
 
+  /**
+   * Whether our name (and so our identity proof) may go out now: always for
+   * the host and in named rooms; in an anonymous room only after we have
+   * chatted or raised a hand. Used to write a Bluesky binding record lazily.
+   */
+  identityWanted(): boolean {
+    return this.isHost || this.mode !== 'anonymous' || this.revealed;
+  }
+
+  private reveal() {
+    if (this.revealed) return;
+    this.revealed = true;
+    if (this.mode === 'anonymous') this.events.onRevealed?.();
+  }
+
+  /** Attach (or clear) our identity proof; it goes out with the profile from the next message on. */
+  setIdentity(p: IdentityProof | null) {
+    this.identity = p;
+    this.helloSoon();
+  }
+
+  /** The profile as we show it: typed name, or the account's name/icon once we verified its proof. */
+  private shownProfile(pubkey: string, typed: Profile): Profile {
+    const v = this.verified.get(pubkey);
+    if (!v || v.expiresAt * 1000 <= Date.now()) return typed;
+    const out: Profile = { name: v.name ?? typed.name, source: v.source, verified: true, handle: v.handle };
+    if (v.iconUrl) out.iconUrl = v.iconUrl;
+    return out;
+  }
+
+  /** Check a proof that came with a profile (cached per call key and account). */
+  private checkIdentity(from: string, m: SignalMessage) {
+    const proof = m.identity;
+    if (!proof || !m.profile) return;
+    const typed = m.profile;
+    void this.verifier.verify(proof, from).then((v) => {
+      if (this.left) return;
+      if (!v) return;
+      const before = this.verified.get(from);
+      this.verified.set(from, v);
+      if (before && before.subject === v.subject && before.name === v.name && before.iconUrl === v.iconUrl) return;
+      const peer = this.peers.get(from);
+      const shown = this.shownProfile(from, peer?.profile ?? typed);
+      const hand = this.hands.get(from);
+      if (hand) {
+        hand.profile = shown;
+        this.emitHands();
+      }
+      this.events.onVerified?.(from, shown);
+      this.emit();
+    });
+  }
+
   /** Who is listening, as far as we may know; null if the room mode does not tell us. */
   audience(): Audience | null {
     if (this.isHost) {
@@ -327,7 +406,7 @@ export class Call {
       let anonymous = 0;
       for (const p of this.peers.values()) {
         if (p.role !== 'listener') continue;
-        if (p.profile) names.push(p.profile.name);
+        if (p.profile) names.push(this.shownProfile(p.pubkey, p.profile).name);
         else anonymous++;
       }
       return { names, anonymous };
@@ -433,11 +512,19 @@ export class Call {
     // The room mode decides whether our name goes in the clear, sealed for the host, or not at all.
     const placement = profilePlacement(this.mode, this.role, full.type, this.revealed);
     const sealProfile = placement === 'sealed' && !!full.to;
-    if (placement === 'clear') full.profile = this.opts.profile;
+    if (placement === 'clear') {
+      full.profile = this.opts.profile;
+      if (this.identity) full.identity = this.identity;
+    }
     // SDP and ICE carry IP addresses: seal them for the one recipient.
     if ((full.sdp !== undefined || full.candidates !== undefined || sealProfile) && full.to) {
       full.sealed = nip44.encrypt(
-        JSON.stringify({ sdp: full.sdp, candidates: full.candidates, profile: sealProfile ? this.opts.profile : undefined }),
+        JSON.stringify({
+          sdp: full.sdp,
+          candidates: full.candidates,
+          profile: sealProfile ? this.opts.profile : undefined,
+          identity: sealProfile && this.identity ? this.identity : undefined,
+        }),
         this.pairKeyFor(full.to),
       );
       delete full.sdp;
@@ -488,6 +575,7 @@ export class Call {
     } else if (m.type === 'offer' || m.type === 'answer' || m.type === 'ice') {
       return; // v2 only accepts sealed SDP/ICE
     }
+    if (m.identity) this.checkIdentity(m.from, m);
     this.handle(m, ev.id).catch((e) => console.warn('signal error', m.type, e));
   }
 
@@ -675,7 +763,7 @@ export class Call {
   setHandRaised(raised: boolean) {
     if (this.role !== 'listener' || this.roster.has(this.pubkey)) return;
     this.handRaised = raised;
-    if (raised) this.revealed = true;
+    if (raised) this.reveal();
     this.send({ type: raised ? 'raise' : 'lower', to: this.opts.hostPubkey });
     this.emitSelf();
   }
@@ -733,7 +821,10 @@ export class Call {
   private setHand(peer: Pick<Peer, 'pubkey' | 'profile'>, raised: boolean) {
     const had = this.hands.has(peer.pubkey);
     if (raised && !this.roster.has(peer.pubkey)) {
-      this.hands.set(peer.pubkey, { pubkey: peer.pubkey, profile: peer.profile ?? this.anonymousProfile(peer.pubkey) });
+      this.hands.set(peer.pubkey, {
+        pubkey: peer.pubkey,
+        profile: peer.profile ? this.shownProfile(peer.pubkey, peer.profile) : this.anonymousProfile(peer.pubkey),
+      });
     }
     else this.hands.delete(peer.pubkey);
     if (had !== this.hands.has(peer.pubkey)) this.emitHands();
@@ -747,7 +838,7 @@ export class Call {
     if (clean === null || this.left) return false;
     if (!this.chatLimiter.take()) return false;
     // Chat names its author; in an anonymous room this is where our name first goes out.
-    this.revealed = true;
+    this.reveal();
     const ev = this.send({ type: 'chat', text: clean });
     this.events.onChat?.({ id: ev.id, from: this.pubkey, name: this.opts.profile.name, role: this.role, text: clean, ts: Date.now(), mine: true });
     return true;
@@ -768,7 +859,17 @@ export class Call {
       this.announceJoin(peer);
       this.emit();
     }
-    this.events.onChat?.({ id, from: m.from, name: m.profile!.name, role, text: m.text!, ts: m.ts, mine: false });
+    const shown = this.shownProfile(m.from, m.profile!);
+    this.events.onChat?.({
+      id,
+      from: m.from,
+      name: shown.name,
+      ...(shown.verified ? { verified: { source: shown.source!, handle: shown.handle! } } : {}),
+      role,
+      text: m.text!,
+      ts: m.ts,
+      mine: false,
+    });
   }
 
   // --- speaking indicator for listeners -------------------------------------
@@ -981,6 +1082,7 @@ export class Call {
     this.peers.delete(pubkey);
     this.pairKeys.delete(pubkey);
     this.chatInLimits.delete(pubkey);
+    this.verified.delete(pubkey);
     if (this.hands.delete(pubkey)) this.emitHands();
     // A speaker who left is no longer on stage; the next host hello says so.
     if (this.isHost && this.roster.has(pubkey)) this.roster.set(pubkey, false);
@@ -1069,7 +1171,7 @@ export class Call {
       const connected = p.link === 'mesh' ? p.state === 'connected' : this.hostLive === null || this.hostLive.has(p.pubkey);
       return {
         pubkey: p.pubkey,
-        profile: p.profile ?? this.anonymousProfile(p.pubkey),
+        profile: p.profile ? this.shownProfile(p.pubkey, p.profile) : this.anonymousProfile(p.pubkey),
         named: p.profile !== null,
         role: p.role,
         link: p.link,

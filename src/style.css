@@ -88,3 +88,17 @@ h2 { font-size: 1rem; margin: 16px 0 8px; color: var(--muted); font-weight: 600;
 button.pulse { animation: pulse 1.4s ease-in-out infinite; box-shadow: 0 0 0 0 var(--accent); }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 var(--accent); } 70% { box-shadow: 0 0 0 10px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
 @media (prefers-reduced-motion: reduce) { button.pulse { animation: none; outline: 3px solid var(--accent); outline-offset: 2px; } }
+/* Linked identities: ✓ + handle on verified people, account icons with a fixed size. */
+.verified { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: #1d3a2b; color: var(--ok); font-size: 0.75rem; font-weight: 600; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.tile .avatar { overflow: hidden; }
+.avatar-img { width: 64px; height: 64px; max-width: 64px; max-height: 64px; object-fit: cover; border-radius: 50%; display: block; }
+.identity { border: 1px solid #3a3d46; border-radius: 8px; margin: 12px 0 0; padding: 8px 12px; }
+.identity legend { color: var(--muted); font-size: 0.9rem; padding: 0 4px; }
+.identity label.radio { display: flex; gap: 8px; align-items: center; color: var(--text); margin: 6px 0; }
+.identity input[type='radio'] { width: auto; }
+.identity .login-box { margin: 8px 0; }
+.identity .login-box h3 { font-size: 0.9rem; margin: 8px 0 4px; }
+.identity .login-box .row input { flex: 1; min-width: 10em; }
+.identity .qr img { width: 200px; height: 200px; image-rendering: pixelated; background: #fff; display: block; margin: 8px 0; }
+.identity .qr .link { display: block; max-height: 4em; overflow: auto; }
+.small-btn { padding: 4px 12px; min-height: 0; font-size: 0.85rem; }

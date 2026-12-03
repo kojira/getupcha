@@ -1,11 +1,12 @@
 // Signalling message format and the rules that do not depend on WebRTC.
+import { parseIdentityProof, type IdentityProof } from './identity';
 import { cleanRoomName, isRoomMode, type RoomMode } from './room';
 
 /**
  * How a participant presents itself; travels inside the encrypted message.
- * v1 only fills `name`. `iconUrl`/`source` are for linked identities later
- * (Nostr, Bluesky, GitHub, …). `verified` is set by the receiver after it has
- * checked a proof itself — a sender's claim is never trusted.
+ * Senders only fill `name` (typed in). `iconUrl`, `source`, `verified` and
+ * `handle` are set by the receiver after it has checked an identity proof
+ * itself (see `identity.ts`) — a sender's claim is never trusted.
  */
 export interface Profile {
   name: string;
@@ -13,6 +14,8 @@ export interface Profile {
   /** where the name/icon came from, e.g. "nostr", "bluesky"; absent = typed in */
   source?: string;
   verified?: boolean;
+  /** verified account handle shown next to ✓ (short npub or Bluesky handle) */
+  handle?: string;
 }
 
 export const MAX_NAME_LENGTH = 40;
@@ -25,7 +28,7 @@ export function sanitizeProfile(p: unknown): Profile | null {
   const out: Profile = { name: Array.from(name.trim()).slice(0, MAX_NAME_LENGTH).join('') };
   if (typeof iconUrl === 'string' && /^https:\/\/[^\s]{1,500}$/.test(iconUrl)) out.iconUrl = iconUrl;
   if (typeof source === 'string' && /^[a-z0-9-]{1,20}$/.test(source)) out.source = source;
-  // `verified` is deliberately dropped: nothing is verified in v1.
+  // `verified` and `handle` are deliberately dropped: only the receiver's own proof check sets them.
   return out;
 }
 
@@ -67,6 +70,11 @@ export interface SignalMessage {
    * See `profilePlacement`. Chat always carries it.
    */
   profile?: Profile;
+  /**
+   * A proof binding our call key to an account for this room. Goes exactly
+   * where `profile` goes (clear or sealed) and is only read together with it.
+   */
+  identity?: IdentityProof;
   /** claimed role; only meaningful on hello */
   role?: Role;
   sdp?: string;
@@ -190,6 +198,12 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
   } else if (m.type === 'chat') {
     return null; // chat always says who wrote it
   }
+  if (m.identity !== undefined) {
+    // A malformed or profile-less proof is dropped, not the whole message.
+    const id = m.profile ? parseIdentityProof(m.identity) : null;
+    if (id) m.identity = id;
+    else delete m.identity;
+  }
   if (m.to !== undefined && typeof m.to !== 'string') return null;
   if (m.role !== undefined && !isRole(m.role)) return null;
   if (m.sealed !== undefined && typeof m.sealed !== 'string') return null;
@@ -242,6 +256,7 @@ export interface SealedContent {
   sdp?: string;
   candidates?: RTCIceCandidateInit[];
   profile?: Profile;
+  identity?: IdentityProof;
 }
 
 /** Validates the content of a `sealed` payload; null if malformed for the message type. */
@@ -258,6 +273,10 @@ export function parseSealed(json: string, type: SignalType): SealedContent | nul
     const p = sanitizeProfile(x.profile);
     if (!p) return null;
     out.profile = p;
+    if (x.identity !== undefined) {
+      const id = parseIdentityProof(x.identity);
+      if (id) out.identity = id;
+    }
   }
   if (type === 'ice') return validCandidates(x.candidates) ? { ...out, candidates: x.candidates } : null;
   if (type === 'offer' || type === 'answer') return typeof x.sdp === 'string' ? { ...out, sdp: x.sdp } : null;
