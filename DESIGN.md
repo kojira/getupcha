@@ -150,7 +150,6 @@ way; participants cannot change it.
   HTML). Verified images are kept in memory by hash (last 4), so switching
   back, or a listener becoming a speaker (new link), needs no new transfer.
 - **Display** (`bgStyle`, `setRoomBackground`): the fixed layer `.room-bg`
-  behind the room view, per the host's `fit`:
   behind the room view, per the host's `fit`, always applied to the
   (cropped) image everyone received (the wire values are unchanged since v7;
   only the labels changed in v8):
