@@ -4,6 +4,8 @@ import type { Filter } from 'nostr-tools/filter';
 
 export const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
 
+const RATE_LIMIT_PAUSE_MS = 60_000;
+
 export type RelayStatus = 'connecting' | 'open' | 'closed';
 
 class RelayConn {
@@ -12,6 +14,8 @@ class RelayConn {
   private retry = 0;
   private closed = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** publishing is paused until this time after the relay rate-limits us */
+  private pausedUntil = 0;
 
   constructor(
     readonly url: string,
@@ -47,7 +51,18 @@ class RelayConn {
       } catch {
         return;
       }
-      if (Array.isArray(data) && data[0] === 'EVENT' && data[2]) this.onEvent(data[2], this.url);
+      if (!Array.isArray(data)) return;
+      if (data[0] === 'EVENT' && data[2]) this.onEvent(data[2], this.url);
+      else if (data[0] === 'OK' && data[2] === false) {
+        const reason = String(data[3] ?? '');
+        if (/rate|limit|banned|slow/i.test(reason)) {
+          if (Date.now() >= this.pausedUntil) console.warn(`relay ${this.url} rate-limited us, pausing 60s: ${reason}`);
+          this.pausedUntil = Date.now() + RATE_LIMIT_PAUSE_MS;
+        } else {
+          console.warn(`relay ${this.url} rejected event: ${reason}`);
+        }
+      }
+      else if (data[0] === 'NOTICE' || data[0] === 'CLOSED') console.warn(`relay ${this.url} ${data[0]}: ${data.slice(1).join(' ')}`);
     };
     ws.onclose = () => {
       if (this.ws !== ws) return;
@@ -66,6 +81,7 @@ class RelayConn {
   }
 
   send(ev: Event): boolean {
+    if (Date.now() < this.pausedUntil) return false;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(['EVENT', ev]));
       return true;

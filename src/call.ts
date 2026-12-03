@@ -25,6 +25,10 @@ export const HELLO_INTERVAL_MS = 10_000;
 export const PEER_TIMEOUT_MS = 30_000;
 /** A pair that is not connected after this long is reported as "no direct path". */
 export const CONNECT_TIMEOUT_MS = 30_000;
+/** A non-offerer that has had no offer for this long nudges the offerer. */
+const NUDGE_AFTER_MS = 12_000;
+/** Local ICE candidates are collected this long and sent as one event. */
+const ICE_BATCH_MS = 250;
 
 export type PeerState = 'new' | 'connecting' | 'connected' | 'failed';
 
@@ -59,11 +63,16 @@ interface Peer {
   profile: Profile;
   role: Role;
   lastSeen: number;
+  /** when the current link attempt began (first sight, or last rebuild) */
+  attemptStart: number;
+  lastNudge: number;
   pc: RTCPeerConnection | null;
   polite: boolean;
   makingOffer: boolean;
   ignoreOffer: boolean;
   pendingIce: RTCIceCandidateInit[];
+  outgoingIce: RTCIceCandidateInit[];
+  iceFlushTimer: ReturnType<typeof setTimeout> | null;
   stream: MediaStream | null;
   state: PeerState;
   connectTimer: ReturnType<typeof setTimeout> | null;
@@ -174,7 +183,12 @@ export class Call {
       if (role !== peer.role) {
         peer.role = role;
         this.updateMeshLink(peer);
-      } else if (m.to === this.pubkey && peer.state !== 'connected' && isOfferer(this.pubkey, peer.pubkey)) {
+      } else if (
+        m.to === this.pubkey &&
+        peer.state !== 'connected' &&
+        isOfferer(this.pubkey, peer.pubkey) &&
+        Date.now() - peer.attemptStart > ICE_BATCH_MS * 8
+      ) {
         // The other side pressed Retry: rebuild the link from our side.
         this.closePc(peer);
         this.createPc(peer);
@@ -184,7 +198,7 @@ export class Call {
     }
     if (!joinsVoiceMesh(this.opts.role, peer.role) && m.type !== 'offer') return;
     if (m.type === 'offer' || m.type === 'answer') await this.onDescription(peer, m);
-    else if (m.type === 'ice') await this.onIce(peer, m.candidate ?? null);
+    else if (m.type === 'ice') for (const c of m.candidates ?? []) await this.onIce(peer, c);
   }
 
   private addPeer(m: SignalMessage): Peer {
@@ -194,11 +208,15 @@ export class Call {
       // An offer without a prior hello: assume speaker until the hello arrives.
       role: effectiveRole(m.type === 'hello' ? m.role : 'speaker', m.from, this.opts.hostPubkey),
       lastSeen: Date.now(),
+      attemptStart: Date.now(),
+      lastNudge: 0,
       pc: null,
       polite: isPolite(this.pubkey, m.from),
       makingOffer: false,
       ignoreOffer: false,
       pendingIce: [],
+      outgoingIce: [],
+      iceFlushTimer: null,
       stream: null,
       state: 'new',
       connectTimer: null,
@@ -239,7 +257,9 @@ export class Call {
       this.emit();
     };
     pc.onicecandidate = (e) => {
-      this.send({ type: 'ice', to: peer.pubkey, candidate: e.candidate ? e.candidate.toJSON() : null });
+      if (e.candidate) peer.outgoingIce.push(e.candidate.toJSON());
+      if (!e.candidate) this.flushIce(peer, pc);
+      else if (!peer.iceFlushTimer) peer.iceFlushTimer = setTimeout(() => this.flushIce(peer, pc), ICE_BATCH_MS);
     };
     pc.onnegotiationneeded = async () => {
       try {
@@ -271,6 +291,13 @@ export class Call {
     return pc;
   }
 
+  private flushIce(peer: Peer, pc: RTCPeerConnection) {
+    if (peer.iceFlushTimer) clearTimeout(peer.iceFlushTimer);
+    peer.iceFlushTimer = null;
+    if (peer.pc !== pc || peer.outgoingIce.length === 0) return;
+    this.send({ type: 'ice', to: peer.pubkey, candidates: peer.outgoingIce.splice(0) });
+  }
+
   private armConnectTimer(peer: Peer) {
     if (peer.connectTimer) clearTimeout(peer.connectTimer);
     peer.connectTimer = setTimeout(() => {
@@ -285,6 +312,10 @@ export class Call {
   private closePc(peer: Peer) {
     if (peer.connectTimer) clearTimeout(peer.connectTimer);
     peer.connectTimer = null;
+    if (peer.iceFlushTimer) clearTimeout(peer.iceFlushTimer);
+    peer.iceFlushTimer = null;
+    peer.outgoingIce = [];
+    peer.attemptStart = Date.now();
     peer.pc?.close();
     peer.pc = null;
     peer.stream = null;
@@ -294,7 +325,7 @@ export class Call {
   }
 
   // Perfect Negotiation (https://w3c.github.io/webrtc-pc/#perfect-negotiation-example)
-  private async onDescription(peer: Peer, m: SignalMessage) {
+  private async onDescription(peer: Peer, m: SignalMessage): Promise<void> {
     if (m.type === 'offer' && !joinsVoiceMesh(this.opts.role, peer.role)) return;
     const pc = peer.pc ?? this.createPc(peer);
     const description: RTCSessionDescriptionInit = { type: m.type as 'offer' | 'answer', sdp: m.sdp };
@@ -302,7 +333,15 @@ export class Call {
     peer.ignoreOffer = !peer.polite && offerCollision;
     if (peer.ignoreOffer) return;
     if (description.type === 'answer' && pc.signalingState !== 'have-local-offer') return;
-    await pc.setRemoteDescription(description);
+    try {
+      await pc.setRemoteDescription(description);
+    } catch (e) {
+      // An offer from a rebuilt connection on the other side (new DTLS
+      // fingerprint) does not fit our old one: start over with a fresh one.
+      if (description.type !== 'offer') throw e;
+      this.closePc(peer);
+      return this.onDescription(peer, m);
+    }
     for (const c of peer.pendingIce.splice(0)) await this.addIce(pc, peer, c);
     if (description.type === 'offer') {
       await pc.setLocalDescription();
@@ -310,9 +349,9 @@ export class Call {
     }
   }
 
-  private async onIce(peer: Peer, candidate: RTCIceCandidateInit | null) {
+  private async onIce(peer: Peer, candidate: RTCIceCandidateInit) {
     const pc = peer.pc;
-    if (!pc || !candidate) return;
+    if (!pc) return;
     if (!pc.remoteDescription) {
       // Relays may deliver ICE before the offer/answer.
       peer.pendingIce.push(candidate);
@@ -340,7 +379,34 @@ export class Call {
   private sweep() {
     const now = Date.now();
     for (const p of this.peers.values()) {
-      if (now - p.lastSeen > PEER_TIMEOUT_MS) this.dropPeer(p.pubkey);
+      if (now - p.lastSeen > PEER_TIMEOUT_MS) {
+        this.dropPeer(p.pubkey);
+        continue;
+      }
+      // Our offer got no answer (lost on the relays?): send it again.
+      const pc = p.pc;
+      if (
+        pc &&
+        pc.signalingState === 'have-local-offer' &&
+        pc.localDescription &&
+        now - p.attemptStart > NUDGE_AFTER_MS &&
+        now - p.lastNudge > NUDGE_AFTER_MS
+      ) {
+        p.lastNudge = now;
+        this.send({ type: 'offer', to: p.pubkey, sdp: pc.localDescription.sdp });
+      }
+      // We wait for the offerer but no offer came (lost on the relays?): nudge it,
+      // and give up with "no direct path" after the connect timeout.
+      if (!p.pc && joinsVoiceMesh(this.opts.role, p.role) && !isOfferer(this.pubkey, p.pubkey)) {
+        const waited = now - p.attemptStart;
+        if (waited > CONNECT_TIMEOUT_MS && p.state !== 'failed') {
+          p.state = 'failed';
+          this.emit();
+        } else if (waited > NUDGE_AFTER_MS && now - p.lastNudge > NUDGE_AFTER_MS) {
+          p.lastNudge = now;
+          this.send({ type: 'hello', to: p.pubkey, role: this.opts.role });
+        }
+      }
     }
     this.deduper.prune(now);
   }
@@ -350,6 +416,7 @@ export class Call {
     const peer = this.peers.get(pubkey);
     if (!peer) return;
     this.closePc(peer);
+    peer.lastNudge = Date.now();
     if (isOfferer(this.pubkey, peer.pubkey)) this.createPc(peer);
     else this.send({ type: 'hello', to: peer.pubkey, role: this.opts.role });
     this.emit();

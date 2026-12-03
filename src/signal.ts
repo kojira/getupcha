@@ -41,7 +41,8 @@ export interface SignalMessage {
   /** claimed role; only meaningful on hello */
   role?: Role;
   sdp?: string;
-  candidate?: RTCIceCandidateInit | null;
+  /** trickle ICE, batched to keep the relay event rate low */
+  candidates?: RTCIceCandidateInit[];
   /** sender clock, ms */
   ts: number;
 }
@@ -104,6 +105,7 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
   m.profile = profile;
   if (m.to !== undefined && typeof m.to !== 'string') return null;
   if (m.role !== undefined && !isRole(m.role)) return null;
+  if (m.type === 'ice' && !(Array.isArray(m.candidates) && m.candidates.length <= 50)) return null;
   if ((m.type === 'offer' || m.type === 'answer') && typeof m.sdp !== 'string') return null;
   return m as SignalMessage;
 }
