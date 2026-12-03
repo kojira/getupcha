@@ -620,7 +620,7 @@ function roleLabel(role: Role): string {
   return role === 'host' ? t.host : role === 'speaker' ? t.speaker : '';
 }
 
-/** A small count badge on an icon button (chat unread, raised hands). */
+/** A small count badge on an icon button (raised hands). */
 function setBadge(button: HTMLElement, n: number) {
   let b = button.querySelector<HTMLElement>('.count-badge');
   if (!b) {
