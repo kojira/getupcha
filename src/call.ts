@@ -104,6 +104,8 @@ export class Call {
         // Say hello as soon as a relay opens so joining is quick.
         if (s.some((r) => r.status === 'open')) this.helloSoon();
       },
+      // NIP-42 AUTH is answered with the same throwaway per-call key.
+      (tmpl) => finalizeEvent(tmpl, this.sk),
     );
     this.helloTimer = setInterval(() => this.sendHello(), HELLO_INTERVAL_MS);
     this.sweepTimer = setInterval(() => this.sweep(), 5_000);

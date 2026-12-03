@@ -2,6 +2,7 @@
 // events to matching subscriptions (enough for ephemeral signalling).
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { AddressInfo } from 'node:net';
+import { randomUUID } from 'node:crypto';
 import { verifyEvent } from 'nostr-tools/pure';
 
 type Filter = Record<string, any>;
@@ -23,7 +24,8 @@ export interface TestRelay {
   close(): Promise<void>;
 }
 
-export async function startTestRelay(): Promise<TestRelay> {
+/** `requireAuth`: like n.kojira.io, demand NIP-42 AUTH (any key) before REQ/EVENT. */
+export async function startTestRelay(opts: { requireAuth?: boolean } = {}): Promise<TestRelay> {
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise<void>((r) => wss.once('listening', () => r()));
   const subs = new Map<WebSocket, Map<string, Filter[]>>();
@@ -31,6 +33,9 @@ export async function startTestRelay(): Promise<TestRelay> {
 
   wss.on('connection', (ws) => {
     subs.set(ws, new Map());
+    const challenge = randomUUID();
+    let authed = !opts.requireAuth;
+    if (opts.requireAuth) ws.send(JSON.stringify(['AUTH', challenge]));
     ws.on('message', (raw) => {
       let msg: any;
       try {
@@ -39,7 +44,17 @@ export async function startTestRelay(): Promise<TestRelay> {
         return;
       }
       if (!Array.isArray(msg)) return;
-      if (msg[0] === 'REQ') {
+      if (msg[0] === 'AUTH') {
+        const ev = msg[1];
+        const tag = (n: string) => ev?.tags?.find((t: string[]) => t[0] === n)?.[1];
+        const ok = !!ev && ev.kind === 22242 && verifyEvent(ev) && tag('challenge') === challenge && !!tag('relay');
+        if (ok) authed = true;
+        ws.send(JSON.stringify(['OK', ev?.id, ok, ok ? '' : 'invalid: bad auth']));
+      } else if (!authed && msg[0] === 'REQ') {
+        ws.send(JSON.stringify(['CLOSED', msg[1], 'auth-required: authenticate first']));
+      } else if (!authed && msg[0] === 'EVENT') {
+        ws.send(JSON.stringify(['OK', msg[1]?.id, false, 'auth-required: authenticate first']));
+      } else if (msg[0] === 'REQ') {
         subs.get(ws)!.set(msg[1], msg.slice(2));
         ws.send(JSON.stringify(['EOSE', msg[1]]));
       } else if (msg[0] === 'CLOSE') {

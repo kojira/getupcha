@@ -3,7 +3,9 @@
 Group voice calls in the browser (camera optional), with no servers of our own.
 
 - **Try it:** https://kojira.github.io/nostr-call/
-- Signalling goes over public Nostr relays as encrypted, ephemeral events. Media
+- Signalling goes over Nostr relays as encrypted, ephemeral events (defaults:
+  `wss://r.kojira.io`, `wss://x.kojira.io`, `wss://n.kojira.io`; change them in
+  Settings; NIP-42 AUTH is answered with the throwaway call key). Media
   goes directly between browsers over WebRTC (DTLS-SRTP).
 - No accounts. Each call uses throwaway keys. The room secret lives only in the
   link's `#fragment`, which browsers never send to a server.

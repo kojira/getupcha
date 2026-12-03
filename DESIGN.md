@@ -52,9 +52,16 @@ call (host + speakers in a small full mesh). See "Next" below.
 - `from` must equal the event `pubkey` (the event is signed by that key), and
   the event signature is verified. Messages with `to` set to someone else are
   ignored.
-- Default relays: `wss://relay.damus.io`, `wss://nos.lol`,
-  `wss://relay.primal.net`. Editable in Settings (stored in `localStorage`).
-  Publish to all, subscribe to all, dedupe by event id. Reconnect with backoff.
+- Default relays: `wss://r.kojira.io`, `wss://x.kojira.io`,
+  `wss://n.kojira.io` (owner decision; no other public relays by default).
+  Editable in Settings (stored in `localStorage`). Publish to all, subscribe
+  to all, dedupe by event id. Reconnect with backoff.
+- **NIP-42 AUTH** (`n.kojira.io` requires it; any key works): on
+  `["AUTH", challenge]` we sign a kind `22242` event with the per-call
+  throwaway key (tags `relay`, `challenge`) and send `["AUTH", event]`. When
+  the relay accepts it, we resend the REQ that was `CLOSED` and the events
+  that got `OK false "auth-required: …"`. The AUTH reveals nothing beyond the
+  throwaway pubkey the relay already sees on our events.
 - **Replay protection:** drop events whose `created_at` (and message `ts`) is
   more than 120 s old or more than 120 s in the future; drop event ids seen
   before (kept for the replay window).
@@ -145,8 +152,9 @@ Target: **10–30 listeners** per room, a handful of speakers.
 
 - `src/room.ts` – secret, tag/key derivation, encrypt/decrypt.
 - `src/signal.ts` – message rules: offer role, replay window, dedupe.
-- `src/relays.ts` – tiny multi-relay client (publish all / subscribe all).
+- `src/relays.ts` – tiny multi-relay client (publish all / subscribe all,
+  rate-limit backoff, NIP-42 AUTH).
 - `src/call.ts` – mesh + WebRTC + Perfect Negotiation.
 - `src/ui.ts`, `src/i18n.ts`, `src/main.ts` – UI.
 - `test/unit/*` (vitest), `test/e2e/*` (Playwright + in-process relay in
-  `test/e2e/relay.ts`).
+  `test/e2e/relay.ts`, which demands NIP-42 AUTH like `n.kojira.io`).

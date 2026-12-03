@@ -4,7 +4,7 @@ import { startTestRelay, type TestRelay } from './relay';
 let relay: TestRelay;
 
 test.beforeAll(async () => {
-  relay = await startTestRelay();
+  relay = await startTestRelay({ requireAuth: true });
 });
 test.afterAll(async () => {
   await relay?.close();
