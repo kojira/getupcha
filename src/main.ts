@@ -28,6 +28,7 @@ import {
 } from './login';
 import { SpeakingMeter } from './speaking';
 import { icon, iconButton, setIcon, setLabel, type IconName } from './icons';
+import { initTheme, nextThemePref, type ThemePref } from './theme';
 
 // localStorage keys keep the first project name so saved names/settings survive the rename.
 const NAME_KEY = 'nostr-call:name';
@@ -41,6 +42,24 @@ const MAX_COMFORTABLE = 5;
 
 const app = document.getElementById('app')!;
 document.documentElement.lang = navigator.language.toLowerCase().startsWith('ja') ? 'ja' : 'en';
+
+const THEME_ICONS: Record<ThemePref, IconName> = { system: 'brightness_auto', light: 'light_mode', dark: 'dark_mode' };
+const themeLabel = (p: ThemePref) => (p === 'system' ? t.themeSystem : p === 'light' ? t.themeLight : t.themeDark);
+const theme = initTheme((pref) => {
+  for (const b of document.querySelectorAll<HTMLButtonElement>('.theme-toggle')) syncThemeButton(b, pref);
+});
+function syncThemeButton(b: HTMLButtonElement, pref: ThemePref) {
+  setIcon(b, THEME_ICONS[pref]);
+  setLabel(b, themeLabel(pref));
+  b.dataset.pref = pref;
+}
+/** Top-bar icon button: system → light → dark (remembered on this device). */
+function themeButton(): HTMLButtonElement {
+  const b = iconButton(THEME_ICONS[theme.pref()], themeLabel(theme.pref()), { id: 'theme-button', className: 'theme-toggle' });
+  syncThemeButton(b, theme.pref());
+  b.onclick = () => theme.set(nextThemePref(theme.pref()));
+  return b;
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -448,7 +467,7 @@ function showStart(link: RoomLink | null, error?: string) {
   const settingsBtn = iconButton('settings', t.settings, { id: 'settings-button' });
   settingsBtn.onclick = () => settings.open();
   app.append(
-    el('header', { className: 'top-bar' }, heading, el('div', { className: 'top-actions' }, infoBtn, settingsBtn)),
+    el('header', { className: 'top-bar' }, heading, el('div', { className: 'top-actions' }, themeButton(), infoBtn, settingsBtn)),
     el(
       'div',
       { className: 'start-body' },
@@ -792,7 +811,7 @@ function showCall(s: CallSetup) {
       'header',
       { className: 'top-bar' },
       heading,
-      el('div', { className: 'top-actions' }, listenerCount, modeButton, handsButton, copy, infoBtn),
+      el('div', { className: 'top-actions' }, listenerCount, modeButton, handsButton, copy, themeButton(), infoBtn),
     ),
     el(
       'section',

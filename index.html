@@ -4,7 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="theme-color" content="#16181d" />
+    <meta name="theme-color" content="#141218" />
+    <script>
+      // Theme before the first paint (see src/theme.ts): the saved choice, else the OS setting.
+      (function () {
+        try {
+          var p = localStorage.getItem('getupcha:theme');
+          var dark = p === 'dark' || (p !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+          document.querySelector('meta[name="theme-color"]').content = dark ? '#141218' : '#fef7ff';
+        } catch (e) {}
+      })();
+    </script>
     <title>GetupCha!</title>
     <meta name="description" content="ゲラっちゃ！ — 手を挙げて、ステージへ。ブラウザだけの音声配信。サーバーなしで、直接つながる。" />
     <meta property="og:type" content="website" />

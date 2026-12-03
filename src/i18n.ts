@@ -120,6 +120,15 @@ const en = {
   newMessages: 'New messages ↓',
   handsCount: (n: number) => (n ? `Raised hands (${n})` : 'Raised hands'),
   modeDetails: (badge: string) => `Who sees names: ${badge}`,
+  themeSystem: 'Theme: follow the system (tap for light)',
+  themeLight: 'Theme: light (tap for dark)',
+  themeDark: 'Theme: dark (tap to follow the system)',
+  roomBackground: 'Room background',
+  roomBackgroundNote: 'Everyone in the room sees this image. It is sent directly from your browser to theirs, never through the relays.',
+  chooseBackground: 'Choose an image',
+  removeBackground: 'Remove background',
+  backgroundTooBig: 'This image is too large even after shrinking it. Try a smaller one.',
+  backgroundError: 'Could not read this image.',
 };
 
 const ja: typeof en = {
@@ -242,6 +251,15 @@ const ja: typeof en = {
   newMessages: '新しいメッセージ ↓',
   handsCount: (n: number) => (n ? `挙手（${n} 件）` : '挙手'),
   modeDetails: (badge: string) => `名前の見え方：${badge}`,
+  themeSystem: 'テーマ：システムに合わせる（タップでライト）',
+  themeLight: 'テーマ：ライト（タップでダーク）',
+  themeDark: 'テーマ：ダーク（タップでシステムに合わせる）',
+  roomBackground: 'ルームの背景',
+  roomBackgroundNote: 'この画像はルームの全員に見えます。あなたのブラウザから参加者へ直接送られ、リレーは通りません。',
+  chooseBackground: '画像を選ぶ',
+  removeBackground: '背景を外す',
+  backgroundTooBig: '縮小しても画像が大きすぎます。もっと小さい画像を選んでください。',
+  backgroundError: 'この画像を読み込めませんでした。',
 };
 
 export type Strings = typeof en;
