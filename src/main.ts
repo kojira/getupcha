@@ -3,7 +3,7 @@ import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { Call, type ChatMessage, type Hand, type PeerView, type SelfView } from './call';
 import { t } from './i18n';
 import { DEFAULT_RELAYS, parseRelayList, type RelayStatus } from './relays';
-import { deriveRoomKeys, formatRoomFragment, newRoomSecret, parseRoomFragment, type RoomLink } from './room';
+import { deriveRoomKeys, formatRoomFragment, newRoomSecret, parseRoomFragment, type RoomLink, type RoomMode } from './room';
 import { MAX_CHAT_LENGTH, type Role } from './signal';
 import { SpeakingMeter } from './speaking';
 
@@ -84,9 +84,50 @@ function nameField(): HTMLInputElement {
   });
 }
 
+function modeBadge(mode: RoomMode): string {
+  return mode === 'anonymous' ? t.modeBadgeAnonymous : mode === 'named-everyone' ? t.modeBadgeNamedEveryone : t.modeBadgeNamedHost;
+}
+
+function modeNote(mode: RoomMode): string {
+  return mode === 'anonymous' ? t.modeNoteAnonymous : mode === 'named-everyone' ? t.modeNoteNamedEveryone : t.modeNoteNamedHost;
+}
+
+/** The room mode as a small badge plus what it means for you (start screen and in the room). */
+function modeInfo(mode: RoomMode): HTMLElement {
+  const box = el(
+    'div',
+    { className: 'mode-info', id: 'mode-info' },
+    el('span', { className: 'badge mode', id: 'mode-badge', textContent: modeBadge(mode) }),
+    el('span', { id: 'mode-note', textContent: modeNote(mode) }),
+    el('p', { className: 'muted small', id: 'ip-note', textContent: t.ipNote }),
+  );
+  box.dataset.mode = mode;
+  return box;
+}
+
+/** Host create screen: the room mode, fixed once the room starts. */
+function modePicker(): { root: HTMLElement; value(): RoomMode } {
+  const options: [RoomMode, string][] = [
+    ['named-host', t.modeNamedHost],
+    ['named-everyone', t.modeNamedEveryone],
+    ['anonymous', t.modeAnonymous],
+  ];
+  const root = el('fieldset', { className: 'mode-picker', id: 'mode-picker' }, el('legend', { textContent: t.modeTitle }));
+  for (const [mode, label] of options) {
+    const input = el('input', { type: 'radio', name: 'mode', value: mode, checked: mode === 'named-host', id: `mode-${mode}` });
+    root.append(el('label', { className: 'radio' }, input, label));
+  }
+  root.append(el('p', { className: 'muted small', textContent: t.modeFixed }));
+  return {
+    root,
+    value: () => ((root.querySelector('input[name=mode]:checked') as HTMLInputElement | null)?.value as RoomMode) ?? 'named-host',
+  };
+}
+
 function showStart(link: RoomLink | null, error?: string) {
   app.replaceChildren();
   const name = nameField();
+  const picker = link ? null : modePicker();
   const go = el('button', { className: 'primary', id: 'go', textContent: link ? t.joinCall : t.newCall });
   const errorBox = el('div', { className: 'banner error', hidden: !error, textContent: error ?? '' });
   go.onclick = async () => {
@@ -94,7 +135,7 @@ function showStart(link: RoomLink | null, error?: string) {
     localStorage.setItem(NAME_KEY, n);
     go.disabled = true;
     try {
-      await startCall(link, n);
+      await startCall(link, n, picker?.value() ?? 'named-host');
     } catch (e) {
       console.error(e);
       errorBox.textContent = t.micError;
@@ -108,13 +149,22 @@ function showStart(link: RoomLink | null, error?: string) {
   app.append(
     el('h1', { textContent: t.title }),
     el('p', { className: 'muted', textContent: t.tagline }),
-    el('div', { className: 'card' }, el('label', { htmlFor: 'name', textContent: t.yourName }), name, el('p'), go, errorBox),
+    el(
+      'div',
+      { className: 'card' },
+      el('label', { htmlFor: 'name', textContent: t.yourName }),
+      name,
+      picker ? picker.root : modeInfo(link!.mode),
+      el('p'),
+      go,
+      errorBox,
+    ),
     el('p', { className: 'muted', textContent: t.privacy }),
     settingsPanel(),
   );
 }
 
-async function startCall(link: RoomLink | null, name: string) {
+async function startCall(link: RoomLink | null, name: string, newMode: RoomMode) {
   // Audio playback must start from this tap (iOS Safari).
   const audioCtx = new AudioContext();
   void audioCtx.resume();
@@ -123,7 +173,7 @@ async function startCall(link: RoomLink | null, name: string) {
   let role: 'host' | 'listener';
   if (!link) {
     secretKey = generateSecretKey();
-    link = { secret: newRoomSecret(), hostPubkey: getPublicKey(secretKey) };
+    link = { secret: newRoomSecret(), hostPubkey: getPublicKey(secretKey), mode: newMode };
     role = 'host';
   } else {
     const saved = fromHex(sessionStorage.getItem(HOST_KEY_PREFIX + link.hostPubkey) ?? '');
@@ -139,12 +189,12 @@ async function startCall(link: RoomLink | null, name: string) {
   // Only the host needs the mic up front; listeners ask when the host approves them.
   const localStream = role === 'host' ? await getMic() : null;
   if (role === 'host') {
-    history.replaceState(null, '', '#' + formatRoomFragment(link));
-    sessionStorage.setItem(HOST_KEY_PREFIX + link.hostPubkey, toHex(secretKey));
+    history.replaceState(null, '', '#' + formatRoomFragment(link!));
+    sessionStorage.setItem(HOST_KEY_PREFIX + link!.hostPubkey, toHex(secretKey));
   }
 
   const keys = await deriveRoomKeys(link.secret);
-  showCall({ link, name, role, secretKey, keys, localStream, audioCtx });
+  showCall({ link: link!, name, role, secretKey, keys, localStream, audioCtx });
 }
 
 function getMic(): Promise<MediaStream> {
@@ -215,6 +265,10 @@ function showCall(s: CallSetup) {
   const relayLine = el('p', { className: 'muted', id: 'relays' });
   const status = el('p', { className: 'muted', id: 'status', textContent: isHost ? '' : t.hostAway });
   const listenerCount = el('span', { className: 'pill', id: 'listener-count', textContent: t.listening(0) });
+  /** who is listening, as far as the room mode lets us know */
+  const audienceLine = el('p', { className: 'muted', id: 'audience', hidden: true });
+  let roomMode = s.link.mode;
+  let modeBox = modeInfo(roomMode);
   const uploadLine = el('p', { className: 'muted', id: 'upload', hidden: true });
   const inviteUrl = location.href;
   const copy = el('button', { id: 'copy', textContent: t.copyLink });
@@ -252,6 +306,8 @@ function showCall(s: CallSetup) {
   // Controls.
   const hand = el('button', { id: 'hand', textContent: t.raiseHand, hidden: isHost });
   const startSpeak = el('button', { className: 'primary', id: 'start-speaking', textContent: t.startSpeaking, hidden: true });
+  const stageStatus = el('span', { className: 'stage-status', id: 'stage-status', hidden: true });
+  const stageRetry = el('button', { id: 'stage-retry', textContent: t.retry, hidden: true });
   const stopSpeak = el('button', { id: 'stop-speaking', textContent: t.stopSpeaking, hidden: true });
   const mute = el('button', { id: 'mute', textContent: t.mute, hidden: !isHost });
   const camera = el('button', { id: 'camera', textContent: t.cameraOn, hidden: !isHost });
@@ -264,7 +320,9 @@ function showCall(s: CallSetup) {
       { className: 'card' },
       el('p', { className: 'muted', textContent: t.shareHint, hidden: !isHost }),
       el('div', { className: 'row' }, copy, listenerCount, tapListen),
+      audienceLine,
       uploadLine,
+      modeBox,
     ),
     toast,
     banners,
@@ -276,7 +334,7 @@ function showCall(s: CallSetup) {
     chatCard,
     relayLine,
     el('p', { className: 'muted', textContent: t.privacy }),
-    el('div', { className: 'controls' }, hand, startSpeak, stopSpeak, mute, camera, leave),
+    el('div', { className: 'controls' }, hand, startSpeak, stageStatus, stageRetry, stopSpeak, mute, camera, leave),
   );
   copy.hidden = !isHost;
 
@@ -305,6 +363,8 @@ function showCall(s: CallSetup) {
       secretKey: s.secretKey,
       profile: { name: s.name },
       role: s.role,
+      mode: s.link.mode,
+      anonymousLabel: t.anonymousLabel,
       relays: loadRelays(),
       localStream,
       audioCtx: s.audioCtx,
@@ -320,6 +380,7 @@ function showCall(s: CallSetup) {
       onChat: addChat,
       onHands: renderHands,
       onSpeaking: (pks) => (speakingFromHost = new Set(pks)),
+      onJoined: (name) => addSystemLine(t.joined(name)),
       onFeedStats: (st) => {
         uploadLine.hidden = st.connected === 0;
         uploadLine.textContent = t.upload(st.uploadKbps, st.connected);
@@ -352,10 +413,26 @@ function showCall(s: CallSetup) {
     approvedShown = self.approved;
     stepping = false;
     lastRole = self.role;
+    if (self.mode !== roomMode) {
+      // The host's hello says a stricter mode than the link: show that one.
+      roomMode = self.mode;
+      const next = modeInfo(roomMode);
+      modeBox.replaceWith(next);
+      modeBox = next;
+    }
     hand.hidden = isHost || speaking || self.approved;
     hand.textContent = self.handRaised ? t.lowerHand : t.raiseHand;
     hand.classList.toggle('on', self.handRaised);
-    startSpeak.hidden = !self.approved;
+    // Start speaking → "Connecting…" (spinner) → "You're on stage", or "Having trouble connecting" + Retry.
+    const connecting = self.stage === 'connecting' || startingMic;
+    startSpeak.hidden = !(self.approved || connecting);
+    startSpeak.disabled = connecting;
+    startSpeak.classList.toggle('busy', connecting);
+    startSpeak.textContent = connecting ? t.stageConnecting : t.startSpeaking;
+    stageStatus.hidden = !(self.stage === 'live' || self.stage === 'trouble');
+    stageStatus.dataset.stage = self.stage;
+    stageStatus.textContent = self.stage === 'live' ? t.stageLive : self.stage === 'trouble' ? t.stageTrouble : '';
+    stageRetry.hidden = self.stage !== 'trouble';
     stopSpeak.hidden = self.role !== 'speaker';
     mute.hidden = !speaking;
     camera.hidden = !speaking;
@@ -367,6 +444,8 @@ function showCall(s: CallSetup) {
   }
   let approvedShown = false;
   let stepping = false;
+  /** the mic prompt is open after Start speaking */
+  let startingMic = false;
 
   function render(peers: PeerView[]) {
     const me = call.role;
@@ -391,9 +470,12 @@ function showCall(s: CallSetup) {
       tile.root.dataset.role = p.role;
       tile.remove.hidden = !(isHost && p.role === 'speaker');
       const linked = p.link !== null;
-      tile.root.dataset.state = linked ? p.state : 'connected';
+      // Listeners have no link to a speaker; the host's hello says whether its audio reaches the host yet.
+      tile.root.dataset.state = linked ? p.state : p.stageConnecting ? 'connecting' : 'connected';
       tile.stateEl.textContent = !linked
-        ? ''
+        ? p.stageConnecting
+          ? t.connecting
+          : ''
         : p.state === 'connected'
           ? t.connected
           : p.state === 'failed'
@@ -432,10 +514,20 @@ function showCall(s: CallSetup) {
       if (feedStream) feedAudio.play().catch(() => (tapListen.hidden = false));
     }
     if (isHost) listenerCount.textContent = t.listening(peers.filter((p) => p.role === 'listener').length);
+    renderAudience();
     const hostHere = isHost || peers.some((p) => p.role === 'host');
     if (!isHost && !call.selfView().handRaised) status.textContent = hostHere ? '' : t.hostAway;
     stageCount = stage.length + (me === 'listener' ? 0 : 1);
     renderBanners();
+  }
+
+  function renderAudience() {
+    const a = call.audience();
+    const parts: string[] = [];
+    if (a?.names.length) parts.push(t.listenerNames(a.names.join(', ')));
+    if (a?.anonymous) parts.push(t.anonymousListeners(a.anonymous));
+    audienceLine.hidden = parts.length === 0;
+    audienceLine.textContent = parts.join(' · ');
   }
 
   function renderHands(hands: Hand[]) {
@@ -464,6 +556,12 @@ function showCall(s: CallSetup) {
     chatLog.scrollTop = chatLog.scrollHeight;
   }
 
+  function addSystemLine(text: string) {
+    chatLog.append(el('li', { className: 'system', textContent: text }));
+    while (chatLog.children.length > 200) chatLog.firstElementChild!.remove();
+    chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
   chatForm.onsubmit = (e) => {
     e.preventDefault();
     if (!chatInput.value.trim()) return;
@@ -485,7 +583,8 @@ function showCall(s: CallSetup) {
   hand.onclick = () => call.setHandRaised(!call.selfView().handRaised);
 
   startSpeak.onclick = async () => {
-    startSpeak.disabled = true;
+    startingMic = true;
+    renderSelf(call.selfView());
     try {
       // Inside the tap: mic permission prompt and audio unlock (iOS).
       void s.audioCtx.resume();
@@ -499,9 +598,11 @@ function showCall(s: CallSetup) {
     } catch {
       banners.append(el('div', { className: 'banner error', textContent: t.micError }));
     } finally {
-      startSpeak.disabled = false;
+      startingMic = false;
+      renderSelf(call.selfView());
     }
   };
+  stageRetry.onclick = () => call.retryStage();
   stopSpeak.onclick = () => {
     stepping = true;
     call.stopSpeaking();

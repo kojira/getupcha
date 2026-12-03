@@ -59,22 +59,56 @@ export function decryptSignal(key: Uint8Array, payload: string): string {
   return nip44.decrypt(payload, key);
 }
 
-/** What the URL fragment carries: the room secret and the host's per-call pubkey. */
+/**
+ * Who can see participants' names, chosen by the host when it creates the
+ * room and fixed for the room's life:
+ * - `named-host`: names are sent on join, sealed to the host only;
+ * - `named-everyone`: names are sent on join and the host relays the list to all;
+ * - `anonymous`: no name on join; a name is first sent with a chat or a raised hand.
+ */
+export type RoomMode = 'named-host' | 'named-everyone' | 'anonymous';
+
+const MODE_CODES: Record<RoomMode, string> = { 'named-host': 'n-h', 'named-everyone': 'n-e', anonymous: 'a' };
+
+/** How strict a mode is about names; the higher one wins when link and host disagree. */
+const MODE_STRICTNESS: Record<RoomMode, number> = { 'named-everyone': 0, 'named-host': 1, anonymous: 2 };
+
+export function isRoomMode(x: unknown): x is RoomMode {
+  return typeof x === 'string' && Object.hasOwn(MODE_STRICTNESS, x);
+}
+
+/** The stricter of two modes (anonymous > named-host > named-everyone). */
+export function stricterMode(a: RoomMode, b: RoomMode): RoomMode {
+  return MODE_STRICTNESS[a] >= MODE_STRICTNESS[b] ? a : b;
+}
+
+/** What the URL fragment carries: the room secret, the host's per-call pubkey and the room mode. */
 export interface RoomLink {
   secret: Uint8Array;
   hostPubkey: string;
+  mode: RoomMode;
 }
 
 export function formatRoomFragment(link: RoomLink): string {
-  return `${encodeSecret(link.secret)}.${link.hostPubkey}`;
+  return `${encodeSecret(link.secret)}.${link.hostPubkey}.m=${MODE_CODES[link.mode]}`;
 }
 
-/** Parses `#<base64url secret>.<host pubkey hex>`; returns null if malformed. */
+/**
+ * Parses `#<base64url secret>.<host pubkey hex>[.m=<a|n-h|n-e>]`; returns null
+ * if malformed. Old links without a mode are `named-host` (v2 behaviour); an
+ * unknown mode code is read as the strictest mode, `anonymous`.
+ */
 export function parseRoomFragment(hash: string): RoomLink | null {
-  const m = /^#?([A-Za-z0-9_-]{43})\.([0-9a-f]{64})$/.exec(hash);
+  const m = /^#?([A-Za-z0-9_-]{43})\.([0-9a-f]{64})(?:\.m=([a-z-]{1,8}))?$/.exec(hash);
   if (!m) return null;
   const secret = decodeSecret(m[1]);
-  return secret ? { secret, hostPubkey: m[2] } : null;
+  if (!secret) return null;
+  let mode: RoomMode = 'named-host';
+  if (m[3] !== undefined) {
+    const known = (Object.keys(MODE_CODES) as RoomMode[]).find((k) => MODE_CODES[k] === m[3]);
+    mode = known ?? 'anonymous';
+  }
+  return { secret, hostPubkey: m[2], mode };
 }
 
 /**

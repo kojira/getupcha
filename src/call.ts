@@ -5,11 +5,13 @@ import type { Event } from 'nostr-tools/core';
 import * as nip44 from 'nostr-tools/nip44';
 import { Mixer } from './mixer';
 import { RelayPool, type RelayStatus } from './relays';
-import { SIGNAL_KIND, decryptSignal, encryptSignal, pairKey, type RoomKeys } from './room';
+import { SIGNAL_KIND, decryptSignal, encryptSignal, pairKey, stricterMode, type RoomKeys, type RoomMode } from './room';
 import {
   EventDeduper,
+  MAX_PEOPLE,
   RateLimiter,
   Roster,
+  anonymousTag,
   cleanChatText,
   effectiveRole,
   isPolite,
@@ -17,11 +19,16 @@ import {
   offersFirst,
   parseSealed,
   parseSignal,
+  personId,
+  profilePlacement,
+  stageState,
   withinReplayWindow,
+  STAGE_TROUBLE_MS,
   type LinkKind,
   type Profile,
   type Role,
   type SignalMessage,
+  type StageState,
 } from './signal';
 
 export const STUN_SERVERS: RTCIceServer[] = [
@@ -54,13 +61,29 @@ export type PeerState = 'new' | 'connecting' | 'connected' | 'failed';
 
 export interface PeerView {
   pubkey: string;
+  /** for a listener who has not sent a name (anonymous room): a local-only label from `anonymousLabel` */
   profile: Profile;
+  /** false = no name has been sent to us; `profile.name` is the local anonymous label */
+  named: boolean;
   role: Role;
   /** the WebRTC link we have (or want) with this peer; null = none (e.g. listener ↔ speaker) */
   link: LinkKind | null;
   state: PeerState;
   stream: MediaStream | null;
   hasVideo: boolean;
+  /**
+   * A speaker whose audio does not reach the host yet, as the host's hello
+   * says (`live`). Only set for speakers we have no link with ourselves
+   * (listeners); with a mesh link, `state` says it directly.
+   */
+  stageConnecting: boolean;
+}
+
+/** Who is listening, as far as we may know (see the room mode). */
+export interface Audience {
+  names: string[];
+  /** listeners who have sent no name (host, anonymous room) */
+  anonymous: number;
 }
 
 export interface ChatMessage {
@@ -85,6 +108,10 @@ export interface SelfView {
   handRaised: boolean;
   /** what the host says about the room (listeners only learn it from the host hello) */
   listenerCount: number;
+  /** the room mode: from the link, or the stricter one if the host's hello says otherwise */
+  mode: RoomMode;
+  /** after Start speaking: connecting → live (host link up) or trouble (not after 20 s) */
+  stage: StageState;
 }
 
 export interface FeedStats {
@@ -107,6 +134,10 @@ export interface CallOptions {
   profile: Profile;
   /** 'host' (pinned key) or 'listener'; nobody starts as speaker */
   role: 'host' | 'listener';
+  /** from the link (listeners) or the create screen (host); fixed for the room */
+  mode: RoomMode;
+  /** local-only label for a listener who has sent no name, from the first 4 hex of its pubkey */
+  anonymousLabel?: (tag: string) => string;
   relays: string[];
   /** the host's mic; listeners have none until they start speaking */
   localStream: MediaStream | null;
@@ -124,11 +155,14 @@ export interface CallEvents {
   /** listeners: who the host says is speaking (sent over the feed's data channel) */
   onSpeaking?(pubkeys: string[]): void;
   onFeedStats?(s: FeedStats): void;
+  /** `named-everyone` rooms: a listener joined (from the host's participant list) */
+  onJoined?(name: string): void;
 }
 
 interface Peer {
   pubkey: string;
-  profile: Profile;
+  /** null = no name sent to us (anonymous room) */
+  profile: Profile | null;
   /** the role the peer claims in its hello */
   claim: unknown;
   role: Role;
@@ -179,11 +213,26 @@ export class Call {
   private pairKeys = new Map<string, Uint8Array>();
   private lastSpeaking = '';
   private lastSpeakingSent = 0;
+  private mode: RoomMode;
+  /** anonymous room: we have chatted or raised a hand, so the host may know our name */
+  private revealed = false;
+  /** when the current "Start speaking" attempt began (or the host link dropped) */
+  private stageSince = 0;
+  private stageTimer: ReturnType<typeof setTimeout> | null = null;
+  /** listeners: speakers the host says are connected to it; null = the host did not say */
+  private hostLive: Set<string> | null = null;
+  /** listeners: the host's participant list (`named-everyone`); null = not received yet */
+  private people: Map<string, string> | null = null;
+  /** listeners, `named-everyone`: ids ever seen in the host's list (a speaker stepping down is not "joined") */
+  private everListed = new Set<string>();
+  /** host, `named-everyone`: listeners already announced as joined */
+  private announced = new Set<string>();
 
   constructor(private opts: CallOptions, private events: CallEvents) {
     this.sk = opts.secretKey ?? generateSecretKey();
     this.pubkey = getPublicKey(this.sk);
     this.claim = opts.role;
+    this.mode = opts.mode;
     this.localStream = opts.localStream;
     this.roster = new Roster(opts.hostPubkey);
     if (this.claim === 'host') {
@@ -226,7 +275,46 @@ export class Call {
       approved: role === 'listener' && this.roster.has(this.pubkey),
       handRaised: this.handRaised,
       listenerCount: this.isHost ? this.listenerCount() : this.hostListenerCount,
+      mode: this.mode,
+      stage: this.claim === 'speaker' ? stageState(true, this.hostLinkUp(), this.stageSince, Date.now()) : 'idle',
     };
+  }
+
+  /** Our mesh link to the host is connected, so our audio reaches the host (and its mix). */
+  private hostLinkUp(): boolean {
+    const h = this.peers.get(this.opts.hostPubkey);
+    return !!h && h.link === 'mesh' && h.state === 'connected';
+  }
+
+  /** (Re)starts the 20 s "Having trouble connecting" clock. */
+  private armStageTimer() {
+    this.stageSince = Date.now();
+    if (this.stageTimer) clearTimeout(this.stageTimer);
+    this.stageTimer = setTimeout(() => {
+      this.stageTimer = null;
+      this.emitSelf();
+    }, STAGE_TROUBLE_MS);
+  }
+
+  /** Who is listening, as far as we may know; null if the room mode does not tell us. */
+  audience(): Audience | null {
+    if (this.isHost) {
+      const names: string[] = [];
+      let anonymous = 0;
+      for (const p of this.peers.values()) {
+        if (p.role !== 'listener') continue;
+        if (p.profile) names.push(p.profile.name);
+        else anonymous++;
+      }
+      return { names, anonymous };
+    }
+    if (this.mode === 'named-everyone' && this.people) return { names: [...this.people.values()], anonymous: 0 };
+    return null;
+  }
+
+  private anonymousProfile(pubkey: string): Profile {
+    const tag = anonymousTag(pubkey);
+    return { name: this.opts.anonymousLabel ? this.opts.anonymousLabel(tag) : `Listener #${tag}` };
   }
 
   private listenerCount(): number {
@@ -253,11 +341,56 @@ export class Call {
     if (this.left) return;
     const role = this.role;
     if (role === 'host') {
-      this.send({ type: 'hello', role, speakers: this.roster.list(), listeners: this.listenerCount(), ...extra });
+      this.send({
+        type: 'hello',
+        role,
+        speakers: this.roster.list(),
+        listeners: this.listenerCount(),
+        mode: this.mode,
+        live: this.liveSpeakers(),
+        ...(this.mode === 'named-everyone' ? { people: this.peopleList() } : {}),
+        ...extra,
+      });
     } else if (role === 'speaker') {
       this.send({ type: 'hello', role, ...extra });
     } else {
       this.send({ type: 'hello', role, to: this.opts.hostPubkey, hand: this.handRaised, ...extra });
+    }
+  }
+
+  /** Host: speakers whose mesh link with us is connected. */
+  private liveSpeakers(): string[] {
+    const out: string[] = [];
+    for (const p of this.peers.values()) if (p.role === 'speaker' && p.link === 'mesh' && p.state === 'connected') out.push(p.pubkey);
+    return out;
+  }
+
+  /** Host, `named-everyone`: the named listeners, relayed to everyone in the hello. */
+  private peopleList(): [string, string][] {
+    const out: [string, string][] = [];
+    for (const p of this.peers.values()) {
+      if (p.role === 'listener' && p.profile && out.length < MAX_PEOPLE) out.push([personId(p.pubkey), p.profile.name]);
+    }
+    return out;
+  }
+
+  /** Host, `named-everyone`: "X joined" the first time a listener's name arrives. */
+  private announceJoin(peer: Peer) {
+    if (!this.isHost || this.mode !== 'named-everyone' || !peer.profile || peer.role !== 'listener') return;
+    if (this.announced.has(peer.pubkey)) return;
+    this.announced.add(peer.pubkey);
+    this.events.onJoined?.(peer.profile.name);
+    this.helloSoon();
+  }
+
+  /** Listeners: the host's participant list; announce names never listed before (not those in the first list). */
+  private onPeople(people: [string, string][]) {
+    const first = this.people === null;
+    this.people = new Map(people);
+    for (const [id, name] of people) {
+      if (this.everListed.has(id)) continue;
+      this.everListed.add(id);
+      if (!first && id !== personId(this.pubkey)) this.events.onJoined?.(name);
     }
   }
 
@@ -271,10 +404,17 @@ export class Call {
   }
 
   private send(m: Omit<SignalMessage, 'v' | 'from' | 'profile' | 'ts'>) {
-    const full: SignalMessage = { v: 1, from: this.pubkey, profile: this.opts.profile, ts: Date.now(), ...m };
+    const full: SignalMessage = { v: 1, from: this.pubkey, ts: Date.now(), ...m };
+    // The room mode decides whether our name goes in the clear, sealed for the host, or not at all.
+    const placement = profilePlacement(this.mode, this.role, full.type, this.revealed);
+    const sealProfile = placement === 'sealed' && !!full.to;
+    if (placement === 'clear') full.profile = this.opts.profile;
     // SDP and ICE carry IP addresses: seal them for the one recipient.
-    if ((full.sdp !== undefined || full.candidates !== undefined) && full.to) {
-      full.sealed = nip44.encrypt(JSON.stringify({ sdp: full.sdp, candidates: full.candidates }), this.pairKeyFor(full.to));
+    if ((full.sdp !== undefined || full.candidates !== undefined || sealProfile) && full.to) {
+      full.sealed = nip44.encrypt(
+        JSON.stringify({ sdp: full.sdp, candidates: full.candidates, profile: sealProfile ? this.opts.profile : undefined }),
+        this.pairKeyFor(full.to),
+      );
       delete full.sdp;
       delete full.candidates;
     }
@@ -346,6 +486,10 @@ export class Call {
     // Host hellos carry the roster; apply it before working out roles.
     if (m.type === 'hello' && m.from === this.opts.hostPubkey) {
       if (m.listeners !== undefined) this.hostListenerCount = m.listeners;
+      // The link and the host should agree; if not, the stricter mode wins.
+      if (m.mode !== undefined) this.mode = stricterMode(this.mode, m.mode);
+      if (m.live !== undefined) this.hostLive = new Set(m.live);
+      if (m.people !== undefined && this.mode === 'named-everyone') this.onPeople(m.people);
       if (this.roster.apply(m)) this.onRosterChanged();
       else this.emitSelf();
     }
@@ -359,12 +503,13 @@ export class Call {
       if (m.type === 'hello' && (this.role !== 'listener' || peer.role === 'host')) this.helloSoon();
     }
     peer.lastSeen = Date.now();
-    peer.profile = m.profile;
+    if (m.profile) peer.profile = m.profile;
     if (m.type === 'hello') {
       peer.claim = m.role;
       if (this.isHost && peer.role === 'listener' && m.hand !== undefined) this.setHand(peer, m.hand);
       const wasRole = peer.role;
       this.refreshRole(peer);
+      this.announceJoin(peer);
       if (
         wasRole === peer.role &&
         m.retry &&
@@ -395,7 +540,7 @@ export class Call {
   private addPeer(m: SignalMessage): Peer {
     const peer: Peer = {
       pubkey: m.from,
-      profile: m.profile,
+      profile: m.profile ?? null,
       // An offer without a prior hello: a mesh offer comes from a speaker.
       claim: m.type === 'hello' ? m.role : 'speaker',
       role: 'listener',
@@ -503,6 +648,7 @@ export class Call {
   setHandRaised(raised: boolean) {
     if (this.role !== 'listener' || this.roster.has(this.pubkey)) return;
     this.handRaised = raised;
+    if (raised) this.revealed = true;
     this.send({ type: raised ? 'raise' : 'lower', to: this.opts.hostPubkey });
     this.emitSelf();
   }
@@ -512,10 +658,19 @@ export class Call {
     if (!this.roster.has(this.pubkey) || this.claim === 'host') return;
     this.localStream = stream;
     this.claim = 'speaker';
+    this.armStageTimer();
     for (const p of this.peers.values()) this.updateLink(p);
     this.sendHello();
     this.emitSelf();
     this.emit();
+  }
+
+  /** "Having trouble connecting" → Retry: rebuild every mesh link that is not up. */
+  retryStage() {
+    if (this.claim !== 'speaker') return;
+    this.armStageTimer();
+    for (const p of this.peers.values()) if (p.link === 'mesh' && p.state !== 'connected') this.retry(p.pubkey);
+    this.emitSelf();
   }
 
   /** A speaker steps down by itself (the host still lists it; it can start again). */
@@ -534,8 +689,13 @@ export class Call {
     if (m.to !== this.pubkey) return;
     if (this.isHost) {
       const peer = this.peers.get(m.from);
+      // A raised hand tells the host who it is (anonymous rooms too).
+      if (peer && m.profile && !peer.profile) {
+        peer.profile = m.profile;
+        this.emit();
+      }
       if (peer && peer.role === 'listener') this.setHand(peer, m.type === 'raise');
-      else if (!peer && m.type === 'raise') this.setHand({ pubkey: m.from, profile: m.profile } as Peer, true);
+      else if (!peer && m.type === 'raise') this.setHand({ pubkey: m.from, profile: m.profile ?? null } as Peer, true);
     } else if (m.from === this.opts.hostPubkey && m.type === 'lower' && this.handRaised) {
       // The host dismissed our hand.
       this.handRaised = false;
@@ -545,7 +705,9 @@ export class Call {
 
   private setHand(peer: Pick<Peer, 'pubkey' | 'profile'>, raised: boolean) {
     const had = this.hands.has(peer.pubkey);
-    if (raised && !this.roster.has(peer.pubkey)) this.hands.set(peer.pubkey, { pubkey: peer.pubkey, profile: peer.profile });
+    if (raised && !this.roster.has(peer.pubkey)) {
+      this.hands.set(peer.pubkey, { pubkey: peer.pubkey, profile: peer.profile ?? this.anonymousProfile(peer.pubkey) });
+    }
     else this.hands.delete(peer.pubkey);
     if (had !== this.hands.has(peer.pubkey)) this.emitHands();
   }
@@ -557,6 +719,8 @@ export class Call {
     const clean = cleanChatText(text);
     if (clean === null || this.left) return false;
     if (!this.chatLimiter.take()) return false;
+    // Chat names its author; in an anonymous room this is where our name first goes out.
+    this.revealed = true;
     const ev = this.send({ type: 'chat', text: clean });
     this.events.onChat?.({ id: ev.id, from: this.pubkey, name: this.opts.profile.name, role: this.role, text: clean, ts: Date.now(), mine: true });
     return true;
@@ -569,8 +733,15 @@ export class Call {
       this.chatInLimits.set(m.from, lim);
     }
     if (!lim.take()) return;
-    const role = this.peers.get(m.from)?.role ?? effectiveRole(undefined, m.from, this.opts.hostPubkey, this.roster);
-    this.events.onChat?.({ id, from: m.from, name: m.profile.name, role, text: m.text!, ts: m.ts, mine: false });
+    const peer = this.peers.get(m.from);
+    const role = peer?.role ?? effectiveRole(undefined, m.from, this.opts.hostPubkey, this.roster);
+    if (peer && !peer.profile) {
+      // An anonymous listener has chatted: from now on it is named.
+      peer.profile = m.profile!;
+      this.announceJoin(peer);
+      this.emit();
+    }
+    this.events.onChat?.({ id, from: m.from, name: m.profile!.name, role, text: m.text!, ts: m.ts, mine: false });
   }
 
   // --- speaking indicator for listeners -------------------------------------
@@ -672,8 +843,17 @@ export class Call {
       } else if (s === 'failed') {
         peer.state = 'failed';
       } else if (s === 'disconnected' || s === 'connecting' || s === 'new') {
-        if (peer.state === 'connected') peer.state = 'connecting';
+        if (peer.state === 'connected') {
+          peer.state = 'connecting';
+          // Our audio no longer reaches the host: back to "Connecting…" with a fresh clock.
+          if (peer.pubkey === this.opts.hostPubkey && link === 'mesh' && this.claim === 'speaker') this.armStageTimer();
+        }
         if (s === 'disconnected') this.armConnectTimer(peer);
+      }
+      if (link === 'mesh') {
+        if (peer.pubkey === this.opts.hostPubkey) this.emitSelf();
+        // Host: tell listeners quickly when a speaker's audio starts or stops reaching us.
+        if (this.isHost) this.helloSoon();
       }
       this.emit();
     };
@@ -859,12 +1039,14 @@ export class Call {
   peerViews(): PeerView[] {
     return [...this.peers.values()].map((p) => ({
       pubkey: p.pubkey,
-      profile: p.profile,
+      profile: p.profile ?? this.anonymousProfile(p.pubkey),
+      named: p.profile !== null,
       role: p.role,
       link: p.link,
       state: p.state,
       stream: p.stream,
       hasVideo: !!p.stream?.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted),
+      stageConnecting: p.role === 'speaker' && p.link === null && this.hostLive !== null && !this.hostLive.has(p.pubkey),
     }));
   }
 
@@ -950,6 +1132,7 @@ export class Call {
     this.left = true;
     clearInterval(this.helloTimer);
     clearInterval(this.sweepTimer);
+    if (this.stageTimer) clearTimeout(this.stageTimer);
     if (this.statsTimer) clearInterval(this.statsTimer);
     for (const p of this.peers.values()) this.closePc(p);
     this.peers.clear();

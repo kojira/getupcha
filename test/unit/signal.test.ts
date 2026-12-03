@@ -14,7 +14,12 @@ import {
   offersFirst,
   parseSealed,
   parseSignal,
+  STAGE_TROUBLE_MS,
+  anonymousTag,
+  personId,
+  profilePlacement,
   sanitizeProfile,
+  stageState,
   withinReplayWindow,
 } from '../../src/signal';
 
@@ -216,5 +221,78 @@ describe('sealed SDP/ICE', () => {
   it('link must be mesh or feed', () => {
     expect(parseSignal(JSON.stringify(msg('ice', S, { to: H, link: 'feed', sealed: 'x' })), S)?.link).toBe('feed');
     expect(parseSignal(JSON.stringify(msg('ice', S, { to: H, link: 'sfu', sealed: 'x' })), S)).toBe(null);
+  });
+});
+
+describe('room mode: where the profile goes', () => {
+  it('anonymous: a listener hello carries no name until it chats or raises a hand', () => {
+    expect(profilePlacement('anonymous', 'listener', 'hello', false)).toBe('none');
+    expect(profilePlacement('anonymous', 'listener', 'lower', false)).toBe('none');
+    expect(profilePlacement('anonymous', 'listener', 'chat', false)).toBe('clear');
+    expect(profilePlacement('anonymous', 'listener', 'raise', false)).toBe('sealed');
+    // after chatting or raising a hand the host knows the name, so hellos say it (to the host only)
+    expect(profilePlacement('anonymous', 'listener', 'hello', true)).toBe('sealed');
+  });
+
+  it('named rooms: listener hello/raise carry the name sealed to the host, never in the clear', () => {
+    for (const mode of ['named-host', 'named-everyone'] as const) {
+      expect(profilePlacement(mode, 'listener', 'hello', false)).toBe('sealed');
+      expect(profilePlacement(mode, 'listener', 'raise', false)).toBe('sealed');
+      expect(profilePlacement(mode, 'listener', 'chat', false)).toBe('clear');
+    }
+  });
+
+  it('listener offer/answer/ice/bye carry no name; host and speakers are public', () => {
+    for (const type of ['offer', 'answer', 'ice', 'bye'] as const) expect(profilePlacement('named-host', 'listener', type, true)).toBe('none');
+    for (const mode of ['named-host', 'named-everyone', 'anonymous'] as const) {
+      expect(profilePlacement(mode, 'host', 'hello', false)).toBe('clear');
+      expect(profilePlacement(mode, 'speaker', 'hello', false)).toBe('clear');
+    }
+  });
+
+  it('parseSignal: a hello may come without a profile, chat may not', () => {
+    const hello = { v: 1, type: 'hello', from: S, to: H, role: 'listener', ts: Date.now() };
+    expect(parseSignal(JSON.stringify(hello), S)?.profile).toBeUndefined();
+    expect(parseSignal(JSON.stringify({ ...hello, type: 'chat', to: undefined, text: 'hi' }), S)).toBe(null);
+    expect(parseSignal(JSON.stringify({ ...hello, profile: { name: '' } }), S)).toBe(null);
+  });
+
+  it('parseSealed: hello/raise carry a sealed profile; offer may add one', () => {
+    expect(parseSealed(JSON.stringify({ profile: { name: 'Lia' } }), 'hello')).toEqual({ profile: { name: 'Lia' } });
+    expect(parseSealed(JSON.stringify({ profile: { name: 'Lia' } }), 'raise')).toEqual({ profile: { name: 'Lia' } });
+    expect(parseSealed(JSON.stringify({}), 'hello')).toBe(null);
+    expect(parseSealed(JSON.stringify({ profile: { name: ' ' } }), 'hello')).toBe(null);
+    expect(parseSealed(JSON.stringify({ profile: { name: 'Lia' } }), 'chat')).toBe(null);
+  });
+
+  it('host hello: mode, people and live are validated; an unknown mode reads as anonymous', () => {
+    const base = { v: 1, type: 'hello', from: H, role: 'host', profile: { name: 'Hana' }, ts: Date.now() };
+    expect(parseSignal(JSON.stringify({ ...base, mode: 'named-everyone' }), H)?.mode).toBe('named-everyone');
+    expect(parseSignal(JSON.stringify({ ...base, mode: 'future' }), H)?.mode).toBe('anonymous');
+    const people = [[personId(S), '  Lia ']];
+    expect(parseSignal(JSON.stringify({ ...base, people }), H)?.people).toEqual([[personId(S), 'Lia']]);
+    expect(parseSignal(JSON.stringify({ ...base, people: [['xyz', 'Lia']] }), H)).toBe(null);
+    expect(parseSignal(JSON.stringify({ ...base, people: [[personId(S), '']] }), H)).toBe(null);
+    expect(parseSignal(JSON.stringify({ ...base, live: [S] }), H)?.live).toEqual([S]);
+    expect(parseSignal(JSON.stringify({ ...base, live: ['nope'] }), H)).toBe(null);
+  });
+
+  it('anonymous label tag and person id come from the pubkey', () => {
+    expect(anonymousTag('a1b2' + '0'.repeat(60))).toBe('a1b2');
+    expect(personId(S)).toHaveLength(16);
+  });
+});
+
+describe('stage state after Start speaking', () => {
+  it('idle → connecting → live, or trouble after 20 s', () => {
+    const t0 = 1_000_000;
+    expect(stageState(false, false, t0, t0)).toBe('idle');
+    expect(stageState(true, false, t0, t0)).toBe('connecting');
+    expect(stageState(true, false, t0, t0 + STAGE_TROUBLE_MS - 1)).toBe('connecting');
+    expect(stageState(true, false, t0, t0 + STAGE_TROUBLE_MS)).toBe('trouble');
+    expect(stageState(true, true, t0, t0 + 1)).toBe('live');
+    expect(stageState(true, true, t0, t0 + STAGE_TROUBLE_MS * 2)).toBe('live');
+    // Retry restarts the clock.
+    expect(stageState(true, false, t0 + STAGE_TROUBLE_MS, t0 + STAGE_TROUBLE_MS + 1)).toBe('connecting');
   });
 });

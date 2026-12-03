@@ -8,6 +8,8 @@ import {
   formatRoomFragment,
   newRoomSecret,
   parseRoomFragment,
+  stricterMode,
+  type RoomMode,
 } from '../../src/room';
 
 const fixed = new Uint8Array(32).map((_, i) => i);
@@ -48,13 +50,46 @@ describe('secret encoding and room fragment', () => {
 
   it('round-trips the fragment with the host pubkey and rejects junk', () => {
     const host = 'ab'.repeat(32);
-    const frag = '#' + formatRoomFragment({ secret: fixed, hostPubkey: host });
+    const frag = '#' + formatRoomFragment({ secret: fixed, hostPubkey: host, mode: 'named-host' });
     const parsed = parseRoomFragment(frag)!;
     expect(parsed.hostPubkey).toBe(host);
     expect(Array.from(parsed.secret)).toEqual(Array.from(fixed));
     expect(parseRoomFragment('#nope')).toBeNull();
     expect(parseRoomFragment('#' + encodeSecret(fixed))).toBeNull();
     expect(parseRoomFragment('#' + encodeSecret(fixed) + '.' + 'AB'.repeat(32))).toBeNull();
+  });
+});
+
+describe('room mode in the link', () => {
+  const host = 'cd'.repeat(32);
+  it('round-trips every mode as .m=<code>', () => {
+    const codes: Record<RoomMode, string> = { anonymous: 'a', 'named-host': 'n-h', 'named-everyone': 'n-e' };
+    for (const mode of Object.keys(codes) as RoomMode[]) {
+      const frag = formatRoomFragment({ secret: fixed, hostPubkey: host, mode });
+      expect(frag.endsWith(`.${host}.m=${codes[mode]}`)).toBe(true);
+      const parsed = parseRoomFragment('#' + frag)!;
+      expect(parsed.mode).toBe(mode);
+      expect(parsed.hostPubkey).toBe(host);
+      expect(Array.from(parsed.secret)).toEqual(Array.from(fixed));
+    }
+  });
+
+  it('old links without a mode are named-host (v2 behaviour)', () => {
+    expect(parseRoomFragment(`#${encodeSecret(fixed)}.${host}`)?.mode).toBe('named-host');
+  });
+
+  it('an unknown mode code is read as anonymous; junk after the pubkey is rejected', () => {
+    expect(parseRoomFragment(`#${encodeSecret(fixed)}.${host}.m=zz`)?.mode).toBe('anonymous');
+    expect(parseRoomFragment(`#${encodeSecret(fixed)}.${host}.x=a`)).toBeNull();
+    expect(parseRoomFragment(`#${encodeSecret(fixed)}.${host}.m=`)).toBeNull();
+  });
+
+  it('stricter mode wins: anonymous > named-host > named-everyone', () => {
+    expect(stricterMode('named-everyone', 'anonymous')).toBe('anonymous');
+    expect(stricterMode('anonymous', 'named-host')).toBe('anonymous');
+    expect(stricterMode('named-everyone', 'named-host')).toBe('named-host');
+    expect(stricterMode('named-host', 'named-everyone')).toBe('named-host');
+    expect(stricterMode('named-everyone', 'named-everyone')).toBe('named-everyone');
   });
 });
 

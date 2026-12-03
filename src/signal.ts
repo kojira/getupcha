@@ -1,4 +1,5 @@
 // Signalling message format and the rules that do not depend on WebRTC.
+import { isRoomMode, type RoomMode } from './room';
 
 /**
  * How a participant presents itself; travels inside the encrypted message.
@@ -59,7 +60,13 @@ export interface SignalMessage {
    * broadcast that everyone applies.
    */
   to?: string;
-  profile: Profile;
+  /**
+   * The sender's profile in the room layer (readable by everyone with the
+   * link). Absent when the room mode keeps the name from the room: listeners
+   * then put it in `sealed` for the host, or (anonymous) send none at all.
+   * See `profilePlacement`. Chat always carries it.
+   */
+  profile?: Profile;
   /** claimed role; only meaningful on hello */
   role?: Role;
   sdp?: string;
@@ -68,7 +75,9 @@ export interface SignalMessage {
   /**
    * offer/answer/ice: `{sdp?, candidates?}` NIP-44-encrypted with the pairwise
    * key of sender and recipient (see room.ts `pairKey`), so only `to` can read
-   * the IP addresses inside. Unsealed by the receiver before use.
+   * the IP addresses inside. Unsealed by the receiver before use. Listener
+   * hello/raise/lower (and possibly offer/answer/ice) may carry `{profile}`
+   * sealed the same way, so only the host learns the name.
    */
   sealed?: string;
   /** offer/answer/ice: which link it belongs to; absent = mesh (v1) */
@@ -83,6 +92,12 @@ export interface SignalMessage {
   hand?: boolean;
   /** hello: please (re)build our link — we pressed Retry or no offer came */
   retry?: boolean;
+  /** host hello: the room mode (re-asserts the one in the link; the stricter wins) */
+  mode?: RoomMode;
+  /** host hello, `named-everyone` only: named listeners as `[id, name]`, id = first 16 hex of the pubkey */
+  people?: [string, string][];
+  /** host hello: speakers whose mesh link with the host is connected (for everyone's "Connecting…") */
+  live?: string[];
   /** sender clock, ms */
   ts: number;
 }
@@ -141,6 +156,19 @@ const TYPES: ReadonlySet<string> = new Set([
 ]);
 const HEX64 = /^[0-9a-f]{64}$/;
 export const MAX_SPEAKERS = 50;
+/** At most this many names in the host's `people` list. */
+export const MAX_PEOPLE = 100;
+const PERSON_ID = /^[0-9a-f]{16}$/;
+
+/** The id of a participant in the host's `people` list. */
+export function personId(pubkey: string): string {
+  return pubkey.slice(0, 16);
+}
+
+/** Local-only label part for a listener whose name we have not been sent, e.g. "a1b2". */
+export function anonymousTag(pubkey: string): string {
+  return pubkey.slice(0, 4);
+}
 
 /** Parses and validates decrypted content; returns null for anything malformed. */
 export function parseSignal(json: string, eventPubkey: string): SignalMessage | null {
@@ -153,9 +181,13 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
   if (!m || m.v !== 1 || !TYPES.has(m.type)) return null;
   if (m.from !== eventPubkey) return null;
   if (typeof m.ts !== 'number') return null;
-  const profile = sanitizeProfile(m.profile);
-  if (!profile) return null;
-  m.profile = profile;
+  if (m.profile !== undefined) {
+    const profile = sanitizeProfile(m.profile);
+    if (!profile) return null;
+    m.profile = profile;
+  } else if (m.type === 'chat') {
+    return null; // chat always says who wrote it
+  }
   if (m.to !== undefined && typeof m.to !== 'string') return null;
   if (m.role !== undefined && !isRole(m.role)) return null;
   if (m.sealed !== undefined && typeof m.sealed !== 'string') return null;
@@ -175,6 +207,23 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
   if (m.listeners !== undefined && !(Number.isInteger(m.listeners) && m.listeners >= 0)) return null;
   if (m.hand !== undefined && typeof m.hand !== 'boolean') return null;
   if (m.retry !== undefined && typeof m.retry !== 'boolean') return null;
+  // An unknown mode (a newer client?) is read as the strictest one.
+  if (m.mode !== undefined && !isRoomMode(m.mode)) m.mode = 'anonymous';
+  if (m.people !== undefined) {
+    if (!Array.isArray(m.people) || m.people.length > MAX_PEOPLE) return null;
+    const people: [string, string][] = [];
+    for (const x of m.people) {
+      if (!Array.isArray(x) || typeof x[0] !== 'string' || !PERSON_ID.test(x[0])) return null;
+      const p = sanitizeProfile({ name: x[1] });
+      if (!p) return null;
+      people.push([x[0], p.name]);
+    }
+    m.people = people;
+  }
+  if (m.live !== undefined) {
+    if (!Array.isArray(m.live) || m.live.length > MAX_SPEAKERS) return null;
+    if (!m.live.every((x: unknown) => typeof x === 'string' && HEX64.test(x))) return null;
+  }
   return m as SignalMessage;
 }
 
@@ -182,8 +231,14 @@ function validCandidates(c: unknown): c is RTCIceCandidateInit[] {
   return Array.isArray(c) && c.length <= 50;
 }
 
+export interface SealedContent {
+  sdp?: string;
+  candidates?: RTCIceCandidateInit[];
+  profile?: Profile;
+}
+
 /** Validates the content of a `sealed` payload; null if malformed for the message type. */
-export function parseSealed(json: string, type: SignalType): { sdp?: string; candidates?: RTCIceCandidateInit[] } | null {
+export function parseSealed(json: string, type: SignalType): SealedContent | null {
   let x: any;
   try {
     x = JSON.parse(json);
@@ -191,9 +246,52 @@ export function parseSealed(json: string, type: SignalType): { sdp?: string; can
     return null;
   }
   if (!x || typeof x !== 'object') return null;
-  if (type === 'ice') return validCandidates(x.candidates) ? { candidates: x.candidates } : null;
-  if (type === 'offer' || type === 'answer') return typeof x.sdp === 'string' ? { sdp: x.sdp } : null;
+  const out: SealedContent = {};
+  if (x.profile !== undefined) {
+    const p = sanitizeProfile(x.profile);
+    if (!p) return null;
+    out.profile = p;
+  }
+  if (type === 'ice') return validCandidates(x.candidates) ? { ...out, candidates: x.candidates } : null;
+  if (type === 'offer' || type === 'answer') return typeof x.sdp === 'string' ? { ...out, sdp: x.sdp } : null;
+  if (type === 'hello' || type === 'raise' || type === 'lower') return out.profile ? out : null;
   return null;
+}
+
+/**
+ * Where our profile goes in a message we send:
+ * - `clear`: in the room layer, readable by everyone with the link;
+ * - `sealed`: inside `sealed`, readable by the recipient (the host) only;
+ * - `none`: not sent.
+ * Chat always names its author. The host and speakers are on stage, so their
+ * names are public. A listener's hello/lower go to the host sealed, except in
+ * an anonymous room before the listener has chatted or raised a hand
+ * (`revealed`); a raised hand always tells the host who it is. Listener
+ * offer/answer/ice and bye carry no name (the host has it from the hello).
+ */
+export type ProfilePlacement = 'clear' | 'sealed' | 'none';
+
+export function profilePlacement(mode: RoomMode, role: Role, type: SignalType, revealed: boolean): ProfilePlacement {
+  if (type === 'chat') return 'clear';
+  if (role !== 'listener') return 'clear';
+  if (type === 'raise') return 'sealed';
+  if (type === 'hello' || type === 'lower') return mode === 'anonymous' && !revealed ? 'none' : 'sealed';
+  return 'none';
+}
+
+/**
+ * What a listener who pressed "Start speaking" sees:
+ * `idle` (not speaking), `connecting` (mic on, mesh link to the host not up
+ * yet), `live` (the host link is connected: our audio reaches the host and
+ * its mix), `trouble` (still not connected after STAGE_TROUBLE_MS).
+ */
+export type StageState = 'idle' | 'connecting' | 'live' | 'trouble';
+export const STAGE_TROUBLE_MS = 20_000;
+
+export function stageState(speaking: boolean, hostConnected: boolean, connectingSince: number, now: number): StageState {
+  if (!speaking) return 'idle';
+  if (hostConnected) return 'live';
+  return now - connectingSince >= STAGE_TROUBLE_MS ? 'trouble' : 'connecting';
 }
 
 export type Role = 'host' | 'speaker' | 'listener';

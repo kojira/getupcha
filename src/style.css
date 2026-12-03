@@ -61,3 +61,21 @@ h2 { font-size: 1rem; margin: 16px 0 8px; color: var(--muted); font-weight: 600;
 .chat-form input { flex: 1; min-width: 0; }
 [hidden] { display: none !important; }
 .toast { white-space: nowrap; max-width: calc(100vw - 24px); overflow: hidden; text-overflow: ellipsis; }
+.mode-info { margin: 10px 0 0; }
+.mode-info #mode-note { margin-left: 8px; }
+.badge.mode { display: inline-block; font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; background: #3a3d46; color: var(--text); }
+.mode-info[data-mode='anonymous'] .badge.mode { background: var(--accent); color: #fff; }
+.mode-picker { border: 1px solid #3a3d46; border-radius: 8px; margin: 12px 0 0; padding: 8px 12px; }
+.mode-picker legend { color: var(--muted); font-size: 0.9rem; padding: 0 4px; }
+.mode-picker label.radio { display: flex; gap: 8px; align-items: center; color: var(--text); margin: 6px 0; }
+.mode-picker input[type='radio'] { width: auto; }
+.chat-log li.system { color: var(--muted); font-style: italic; }
+.spinner, button.busy::before, .tile[data-state='connecting'] .state::before, .tile[data-state='new'] .state::before {
+  content: ''; display: inline-block; width: 0.9em; height: 0.9em; margin-right: 6px; vertical-align: -0.1em;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner, button.busy::before, .tile[data-state='connecting'] .state::before, .tile[data-state='new'] .state::before { animation-duration: 2.4s; } }
+.stage-status { align-self: center; font-weight: 600; }
+.stage-status[data-stage='live'] { color: var(--ok); }
+.stage-status[data-stage='trouble'] { color: var(--warn); }

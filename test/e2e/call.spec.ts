@@ -54,7 +54,8 @@ test('broadcast: host + 1 speaker + 3 listeners, raise hand, chat, forged approv
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();
   const invite = host.url();
-  expect(invite).toMatch(/#[A-Za-z0-9_-]{43}\.[0-9a-f]{64}$/);
+  // Default mode: named, host-only names (the v2 behaviour).
+  expect(invite).toMatch(/#[A-Za-z0-9_-]{43}\.[0-9a-f]{64}\.m=n-h$/);
 
   const sam = await openPage(browser, 'Sam', invite);
   const l1 = await openPage(browser, 'Lia', invite);
@@ -192,4 +193,96 @@ test('a listener with no direct path to the host sees "Couldn\'t connect"', asyn
   const banner = /Couldn't connect to Dave \(no direct path\)|さんとつながりませんでした/;
   await expect(blocked.locator('.banner.error')).toHaveText(banner, { timeout: 60_000 });
   await expect(blocked.locator('.tile[data-state="failed"] .retry')).toBeVisible();
+});
+
+/** The host creates a room with the given visibility mode; returns the host page and the invite link. */
+async function startRoom(browser: Browser, name: string, mode: 'named-host' | 'named-everyone' | 'anonymous') {
+  const host = await openPage(browser, name);
+  await host.check(`#mode-${mode}`);
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+  return { host, invite: host.url() };
+}
+
+test('anonymous room: the host sees only a count until a listener chats', async ({ browser }) => {
+  const { host, invite } = await startRoom(browser, 'Ana', 'anonymous');
+  expect(invite).toMatch(/\.m=a$/);
+  const names = ['Bo', 'Cy', 'Di'];
+  const pages: Page[] = [];
+  for (const n of names) {
+    const p = await openPage(browser, n, invite);
+    // The mode is shown before joining.
+    await expect(p.locator('#mode-info')).toHaveAttribute('data-mode', 'anonymous');
+    await expect(p.locator('#mode-note')).toHaveText(/Nobody sees your name|コメントや挙手をするまで/);
+    await expect(p.locator('#ip-note')).toBeVisible();
+    await p.click('#go');
+    pages.push(p);
+  }
+  for (const p of pages) await expect.poll(() => links(p), { timeout: 30_000 }).toEqual({ Ana: 'feed:connected' });
+  await expect(host.locator('#audience')).toHaveText(/3 anonymous listeners|匿名のリスナー 3 人/, { timeout: 15_000 });
+  const hostKnows = () => host.evaluate(() => (window as any).__nostrCall.peerViews().filter((p: any) => p.named).map((p: any) => p.profile.name));
+  expect(await hostKnows()).toEqual([]);
+  for (const n of names) await expect(host.locator('body')).not.toContainText(n);
+  await expect(pages[0].locator('#mode-info')).toHaveAttribute('data-mode', 'anonymous');
+
+  // Cy chats: from now on the host (and the chat) knows Cy's name; the others stay anonymous.
+  await pages[1].fill('#chat-input', 'hi from Cy');
+  await pages[1].click('#chat-send');
+  await expect(host.locator('#chat-log li', { hasText: 'hi from Cy' })).toContainText('Cy', { timeout: 15_000 });
+  await expect.poll(hostKnows, { timeout: 15_000 }).toEqual(['Cy']);
+  await expect(host.locator('#audience')).toHaveText(/Cy.*2 anonymous listeners|Cy.*匿名のリスナー 2 人/);
+  // Di raises a hand: the host sees the name in the hands list.
+  await pages[2].click('#hand');
+  await expect(host.locator('#hands li', { hasText: 'Di' })).toBeVisible({ timeout: 15_000 });
+  await expect.poll(hostKnows, { timeout: 15_000 }).toEqual(expect.arrayContaining(['Cy', 'Di']));
+  await expect(host.locator('#audience')).toHaveText(/1 anonymous listener\b|匿名のリスナー 1 人/);
+  await expect(host.locator('body')).not.toContainText('Bo');
+});
+
+test('named/everyone room: listeners see who is listening and "X joined"', async ({ browser }) => {
+  const { host, invite } = await startRoom(browser, 'Eve', 'named-everyone');
+  expect(invite).toMatch(/\.m=n-e$/);
+  const fay = await openPage(browser, 'Fay', invite);
+  await expect(fay.locator('#mode-info')).toHaveAttribute('data-mode', 'named-everyone');
+  await fay.click('#go');
+  await expect.poll(() => links(fay), { timeout: 30_000 }).toEqual({ Eve: 'feed:connected' });
+  await expect(fay.locator('#audience')).toContainText('Fay', { timeout: 15_000 });
+  await expect(host.locator('#chat-log li.system', { hasText: 'Fay' })).toBeVisible({ timeout: 15_000 });
+
+  const gus = await openPage(browser, 'Gus', invite);
+  await gus.click('#go');
+  // Fay was already in: she gets "Gus joined" and sees both names; Gus sees Fay.
+  await expect(fay.locator('#chat-log li.system', { hasText: 'Gus' })).toBeVisible({ timeout: 20_000 });
+  await expect(fay.locator('#audience')).toContainText('Gus');
+  await expect(gus.locator('#audience')).toContainText('Fay', { timeout: 20_000 });
+  await expect(gus.locator('#mode-info')).toHaveAttribute('data-mode', 'named-everyone');
+});
+
+test('Start speaking shows "Connecting…" with a spinner, then "on stage"', async ({ browser }) => {
+  const { host, invite } = await startRoom(browser, 'Hal', 'named-host');
+  const ivy = await openPage(browser, 'Ivy', invite);
+  await ivy.click('#go');
+  await expect.poll(() => links(ivy), { timeout: 30_000 }).toEqual({ Hal: 'feed:connected' });
+  await ivy.click('#hand');
+  await host.locator('#hands li', { hasText: 'Ivy' }).locator('.approve').click({ timeout: 15_000 });
+  await expect(ivy.locator('#start-speaking')).toBeVisible({ timeout: 15_000 });
+  // Slow down Ivy's new connections a little so the connecting state is visible.
+  await ivy.evaluate(() => {
+    const orig = RTCPeerConnection.prototype.setRemoteDescription;
+    RTCPeerConnection.prototype.setRemoteDescription = function (this: RTCPeerConnection, d?: RTCSessionDescriptionInit) {
+      return new Promise<void>((r) => setTimeout(r, 2500)).then(() => (orig as any).call(this, d));
+    } as any;
+  });
+  await ivy.click('#start-speaking');
+  await expect(ivy.locator('#start-speaking')).toHaveText(/Connecting…|接続中…/);
+  await expect(ivy.locator('#start-speaking')).toHaveClass(/busy/);
+  await expect(ivy.locator('#start-speaking')).toBeDisabled();
+  await expect.poll(() => selfOf(ivy).then((x) => x.stage)).toBe('connecting');
+  const ivyPk = await pubkeyOf(ivy);
+  await expect(host.locator(`.tile[data-pubkey="${ivyPk}"]`)).toHaveAttribute('data-state', /connecting|new/, { timeout: 10_000 });
+  // Then: on stage, the button is gone.
+  await expect(ivy.locator('#stage-status')).toHaveText(/You're on stage|話しています/, { timeout: 30_000 });
+  await expect(ivy.locator('#start-speaking')).toBeHidden();
+  expect((await selfOf(ivy)).stage).toBe('live');
+  await expect(host.locator(`.tile[data-pubkey="${ivyPk}"]`)).toHaveAttribute('data-state', 'connected', { timeout: 15_000 });
 });
