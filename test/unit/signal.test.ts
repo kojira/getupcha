@@ -19,7 +19,10 @@ import {
   personId,
   profilePlacement,
   sanitizeProfile,
+  stageMemberState,
   stageState,
+  inviteStale,
+  INVITE_STALE_MS,
   withinReplayWindow,
 } from '../../src/signal';
 
@@ -294,5 +297,24 @@ describe('stage state after Start speaking', () => {
     expect(stageState(true, true, t0, t0 + STAGE_TROUBLE_MS * 2)).toBe('live');
     // Retry restarts the clock.
     expect(stageState(true, false, t0 + STAGE_TROUBLE_MS, t0 + STAGE_TROUBLE_MS + 1)).toBe('connecting');
+  });
+});
+
+describe('stage member state (approved people on stage)', () => {
+  it('invited until they claim speaker, then connecting until connected, then live', () => {
+    expect(stageMemberState(false, false, false)).toBeNull();
+    // A claim without the host's approval is not on stage.
+    expect(stageMemberState(false, true, true)).toBeNull();
+    expect(stageMemberState(true, false, false)).toBe('invited');
+    // Not claiming speaker wins over a stale "connected" (e.g. stepped down, link still up).
+    expect(stageMemberState(true, false, true)).toBe('invited');
+    expect(stageMemberState(true, true, false)).toBe('connecting');
+    expect(stageMemberState(true, true, true)).toBe('live');
+  });
+  it('"Not started yet" after INVITE_STALE_MS', () => {
+    const t0 = 1_000_000;
+    expect(inviteStale(t0, t0)).toBe(false);
+    expect(inviteStale(t0, t0 + INVITE_STALE_MS - 1)).toBe(false);
+    expect(inviteStale(t0, t0 + INVITE_STALE_MS)).toBe(true);
   });
 });

@@ -342,6 +342,11 @@ function showCall(s: CallSetup) {
   const local = makeTile(`${s.name} (${t.you}${isHost ? ' · ' + t.host : ''})`, true);
   local.root.dataset.state = 'connected';
   local.root.hidden = !isHost;
+  local.root.id = 'local-tile';
+  // Approved, not started yet: our own pending tile with its own Start speaking button.
+  const tileStart = el('button', { className: 'primary pulse tile-start', id: 'tile-start-speaking', textContent: t.startSpeaking, hidden: true });
+  tileStart.onclick = () => startSpeak.click();
+  local.root.append(tileStart);
   if (localStream) local.meter = new SpeakingMeter(s.audioCtx, localStream);
   tiles.append(local.root);
 
@@ -365,6 +370,7 @@ function showCall(s: CallSetup) {
       role: s.role,
       mode: s.link.mode,
       anonymousLabel: t.anonymousLabel,
+      listenerLabel: t.listenerLabel,
       relays: loadRelays(),
       localStream,
       audioCtx: s.audioCtx,
@@ -429,6 +435,10 @@ function showCall(s: CallSetup) {
     startSpeak.disabled = connecting;
     startSpeak.classList.toggle('busy', connecting);
     startSpeak.textContent = connecting ? t.stageConnecting : t.startSpeaking;
+    // Approved and waiting for us: make the button hard to miss.
+    const pending = self.approved && !connecting;
+    startSpeak.classList.toggle('pulse', pending);
+    tileStart.hidden = !pending;
     stageStatus.hidden = !(self.stage === 'live' || self.stage === 'trouble');
     stageStatus.dataset.stage = self.stage;
     stageStatus.textContent = self.stage === 'live' ? t.stageLive : self.stage === 'trouble' ? t.stageTrouble : '';
@@ -436,7 +446,12 @@ function showCall(s: CallSetup) {
     stopSpeak.hidden = self.role !== 'speaker';
     mute.hidden = !speaking;
     camera.hidden = !speaking;
-    local.root.hidden = !speaking;
+    local.root.hidden = !(speaking || self.approved || connecting);
+    // Our own tile: approved → "Tap Start speaking", then Connecting… (spinner), then on stage.
+    const localState = isHost ? 'connected' : connecting ? 'connecting' : self.stage === 'trouble' ? 'failed' : speaking ? 'connected' : 'invited';
+    local.root.dataset.state = localState;
+    local.stateEl.textContent =
+      localState === 'connecting' ? t.connecting : localState === 'failed' ? t.stageTrouble : localState === 'invited' ? t.tapToGoOnStage : '';
     setTileName(local, `${s.name} (${t.you}${speaking ? ' · ' + roleLabel(self.role) : ''})`);
     listenerCount.textContent = t.listening(self.listenerCount);
     if (!isHost && self.handRaised) status.textContent = t.handRaised;
@@ -449,11 +464,12 @@ function showCall(s: CallSetup) {
 
   function render(peers: PeerView[]) {
     const me = call.role;
-    // The stage: host and speakers. Listeners are only counted.
-    const stage = peers.filter((p) => p.role !== 'listener');
+    // The stage: the host and everyone it approved (invited, connecting or live). Listeners are only counted.
+    const stage = peers.filter((p) => p.role === 'host' || p.stage !== null);
     const seen = new Set<string>();
     failed = [];
     let feed: PeerView | undefined;
+    for (const p of peers) if (p.link === 'feed' && p.role === 'host') feed = p;
     for (const p of stage) {
       seen.add(p.pubkey);
       let tile = remote.get(p.pubkey);
@@ -468,22 +484,24 @@ function showCall(s: CallSetup) {
       }
       setTileName(tile, `${p.profile.name}${p.role === 'host' ? ` (${t.host})` : ''}`);
       tile.root.dataset.role = p.role;
-      tile.remove.hidden = !(isHost && p.role === 'speaker');
-      const linked = p.link !== null;
-      // Listeners have no link to a speaker; the host's hello says whether its audio reaches the host yet.
-      tile.root.dataset.state = linked ? p.state : p.stageConnecting ? 'connecting' : 'connected';
-      tile.stateEl.textContent = !linked
-        ? p.stageConnecting
-          ? t.connecting
-          : ''
-        : p.state === 'connected'
-          ? t.connected
-          : p.state === 'failed'
-            ? t.noPath(p.profile.name)
-            : t.connecting;
-      tile.retry.hidden = !(linked && p.state === 'failed');
-      if (linked && p.state === 'failed') failed.push(p.profile.name);
-      if (p.link === 'feed') feed = p;
+      tile.root.dataset.stage = p.stage ?? '';
+      tile.remove.hidden = !(isHost && p.stage !== null);
+      // Only a mesh link says something about the stage; listeners follow the host's `live` list.
+      const linked = p.link === 'mesh' || p.role === 'host';
+      if (p.stage === 'invited') {
+        tile.root.dataset.state = p.inviteStale ? 'stale' : 'invited';
+        tile.stateEl.textContent = p.inviteStale ? t.notStartedYet : isHost ? t.invitedHost : t.invitedOthers;
+      } else if (!linked) {
+        tile.root.dataset.state = p.stage === 'connecting' ? 'connecting' : 'connected';
+        tile.stateEl.textContent = p.stage === 'connecting' ? t.connecting : '';
+      } else {
+        tile.root.dataset.state = p.state;
+        tile.stateEl.textContent =
+          p.state === 'connected' ? t.connected : p.state === 'failed' ? t.noPath(p.profile.name) : t.connecting;
+      }
+      const linkFailed = p.stage !== 'invited' && linked && p.state === 'failed';
+      tile.retry.hidden = !linkFailed;
+      if (linkFailed) failed.push(p.profile.name);
       // Mesh audio plays from the tile; the feed plays from the one feed element.
       const meshStream = p.link === 'mesh' ? p.stream : null;
       if (meshStream !== tile.stream) {
@@ -513,11 +531,11 @@ function showCall(s: CallSetup) {
       feedAudio.srcObject = feedStream;
       if (feedStream) feedAudio.play().catch(() => (tapListen.hidden = false));
     }
-    if (isHost) listenerCount.textContent = t.listening(peers.filter((p) => p.role === 'listener').length);
+    if (isHost) listenerCount.textContent = t.listening(peers.filter((p) => p.role === 'listener' && !p.placeholder).length);
     renderAudience();
     const hostHere = isHost || peers.some((p) => p.role === 'host');
     if (!isHost && !call.selfView().handRaised) status.textContent = hostHere ? '' : t.hostAway;
-    stageCount = stage.length + (me === 'listener' ? 0 : 1);
+    stageCount = stage.length + (me === 'listener' && !call.selfView().approved ? 0 : 1);
     renderBanners();
   }
 

@@ -294,6 +294,29 @@ export function stageState(speaking: boolean, hostConnected: boolean, connecting
   return now - connectingSince >= STAGE_TROUBLE_MS ? 'trouble' : 'connecting';
 }
 
+/**
+ * Where someone the host approved is, as everyone else sees it:
+ * `invited` (in the roster, not claiming speaker yet: they have not tapped
+ * Start speaking), `connecting` (claims speaker, audio not through yet),
+ * `live` (connected). null = not on stage (not approved).
+ * `connected` is our own mesh link state, or the host's `live` list when we
+ * have no link to them (listeners).
+ */
+export type StageMemberState = 'invited' | 'connecting' | 'live';
+
+export function stageMemberState(approved: boolean, claimsSpeaker: boolean, connected: boolean): StageMemberState | null {
+  if (!approved) return null;
+  if (!claimsSpeaker) return 'invited';
+  return connected ? 'live' : 'connecting';
+}
+
+/** The host's tile for an invited person says "Not started yet" after this long. Nothing automatic happens. */
+export const INVITE_STALE_MS = 60_000;
+
+export function inviteStale(invitedAt: number, now: number): boolean {
+  return now - invitedAt >= INVITE_STALE_MS;
+}
+
 export type Role = 'host' | 'speaker' | 'listener';
 const ROLES: ReadonlySet<string> = new Set(['host', 'speaker', 'listener']);
 

@@ -21,13 +21,17 @@ import {
   parseSignal,
   personId,
   profilePlacement,
+  stageMemberState,
   stageState,
+  inviteStale,
   withinReplayWindow,
+  INVITE_STALE_MS,
   STAGE_TROUBLE_MS,
   type LinkKind,
   type Profile,
   type Role,
   type SignalMessage,
+  type StageMemberState,
   type StageState,
 } from './signal';
 
@@ -72,11 +76,20 @@ export interface PeerView {
   stream: MediaStream | null;
   hasVideo: boolean;
   /**
-   * A speaker whose audio does not reach the host yet, as the host's hello
-   * says (`live`). Only set for speakers we have no link with ourselves
-   * (listeners); with a mesh link, `state` says it directly.
+   * On stage (host-approved): `invited` (not started speaking yet),
+   * `connecting` (claims speaker, audio not through yet), `live`. null = not
+   * on stage (the host, or a listener). With a mesh link it follows our own
+   * link; without one (listeners) the host's hello `live` list.
    */
-  stageConnecting: boolean;
+  stage: StageMemberState | null;
+  /** host only: invited for INVITE_STALE_MS and still not started ("Not started yet") */
+  inviteStale: boolean;
+  /**
+   * An approved person we have no peer entry for (listeners only hello the
+   * host): a tile from the host-signed roster only. Named only if the room
+   * mode lets us know the name (named-everyone `people`), else `listenerLabel`.
+   */
+  placeholder: boolean;
 }
 
 /** Who is listening, as far as we may know (see the room mode). */
@@ -138,6 +151,8 @@ export interface CallOptions {
   mode: RoomMode;
   /** local-only label for a listener who has sent no name, from the first 4 hex of its pubkey */
   anonymousLabel?: (tag: string) => string;
+  /** neutral label for an approved person whose name we may not know, e.g. "Listener" */
+  listenerLabel?: string;
   relays: string[];
   /** the host's mic; listeners have none until they start speaking */
   localStream: MediaStream | null;
@@ -227,6 +242,8 @@ export class Call {
   private everListed = new Set<string>();
   /** host, `named-everyone`: listeners already announced as joined */
   private announced = new Set<string>();
+  /** since when each approved person has been `invited` (not started speaking) */
+  private invitedSince = new Map<string, number>();
 
   constructor(private opts: CallOptions, private events: CallEvents) {
     this.sk = opts.secretKey ?? generateSecretKey();
@@ -1037,17 +1054,56 @@ export class Call {
   }
 
   peerViews(): PeerView[] {
-    return [...this.peers.values()].map((p) => ({
-      pubkey: p.pubkey,
-      profile: p.profile ?? this.anonymousProfile(p.pubkey),
-      named: p.profile !== null,
-      role: p.role,
-      link: p.link,
-      state: p.state,
-      stream: p.stream,
-      hasVideo: !!p.stream?.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted),
-      stageConnecting: p.role === 'speaker' && p.link === null && this.hostLive !== null && !this.hostLive.has(p.pubkey),
-    }));
+    const now = Date.now();
+    const views: PeerView[] = [...this.peers.values()].map((p) => {
+      const connected = p.link === 'mesh' ? p.state === 'connected' : this.hostLive === null || this.hostLive.has(p.pubkey);
+      return {
+        pubkey: p.pubkey,
+        profile: p.profile ?? this.anonymousProfile(p.pubkey),
+        named: p.profile !== null,
+        role: p.role,
+        link: p.link,
+        state: p.state,
+        stream: p.stream,
+        hasVideo: !!p.stream?.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted),
+        stage: p.role === 'host' ? null : stageMemberState(this.roster.has(p.pubkey), p.claim === 'speaker', connected),
+        inviteStale: false,
+        placeholder: false,
+      };
+    });
+    // Approved people we do not know (they only said hello to the host): invited, from the roster alone.
+    for (const pk of this.roster.list()) {
+      if (pk === this.pubkey || this.peers.has(pk)) continue;
+      const name = this.mode === 'named-everyone' ? this.people?.get(personId(pk)) : undefined;
+      views.push({
+        pubkey: pk,
+        profile: { name: name ?? this.opts.listenerLabel ?? 'Listener' },
+        named: name !== undefined,
+        role: 'listener',
+        link: null,
+        state: 'new',
+        stream: null,
+        hasVideo: false,
+        stage: 'invited',
+        inviteStale: false,
+        placeholder: true,
+      });
+    }
+    // How long each has been invited; the host's tile says "Not started yet" after INVITE_STALE_MS.
+    const invited = new Set<string>();
+    for (const v of views) {
+      if (v.stage !== 'invited') continue;
+      invited.add(v.pubkey);
+      let since = this.invitedSince.get(v.pubkey);
+      if (since === undefined) {
+        since = now;
+        this.invitedSince.set(v.pubkey, since);
+        if (this.isHost) setTimeout(() => this.emit(), INVITE_STALE_MS + 50);
+      }
+      v.inviteStale = this.isHost && inviteStale(since, now);
+    }
+    for (const pk of this.invitedSince.keys()) if (!invited.has(pk)) this.invitedSince.delete(pk);
+    return views;
   }
 
   /** Bytes of audio received per connected peer (used by the E2E test and for debugging). */

@@ -286,3 +286,56 @@ test('Start speaking shows "Connecting…" with a spinner, then "on stage"', asy
   expect((await selfOf(ivy)).stage).toBe('live');
   await expect(host.locator(`.tile[data-pubkey="${ivyPk}"]`)).toHaveAttribute('data-state', 'connected', { timeout: 15_000 });
 });
+
+test('approve puts the person on stage at once: invited → Connecting… → live, for the host and another listener', async ({ browser }) => {
+  const { host, invite } = await startRoom(browser, 'Kai', 'named-host');
+  const jo = await openPage(browser, 'Jo', invite);
+  const max = await openPage(browser, 'Max', invite);
+  await jo.click('#go');
+  await max.click('#go');
+  await expect.poll(() => links(jo), { timeout: 30_000 }).toEqual({ Kai: 'feed:connected' });
+  await expect.poll(() => links(max), { timeout: 30_000 }).toEqual({ Kai: 'feed:connected' });
+  // Max must already have the host's roster (empty) so the approve is the only change.
+  await expect.poll(() => selfOf(max).then((x) => x.listenerCount), { timeout: 15_000 }).toBe(2);
+  await jo.click('#hand');
+  const joPk = await pubkeyOf(jo);
+  await expect(host.locator('#hands li', { hasText: 'Jo' })).toBeVisible({ timeout: 15_000 });
+  await host.locator('#hands li', { hasText: 'Jo' }).locator('.approve').click();
+
+  // Right after the approve: the host and Max both see Jo's tile as invited.
+  const hostTile = host.locator(`.tile[data-pubkey="${joPk}"]`);
+  const maxTile = max.locator(`.tile[data-pubkey="${joPk}"]`);
+  await expect(hostTile).toHaveAttribute('data-state', 'invited', { timeout: 2_000 });
+  await expect(hostTile).toContainText(/Approved — waiting for them to start|許可しました・話しはじめるのを待っています/);
+  await expect(hostTile.locator('.remove')).toBeVisible();
+  await expect(maxTile).toHaveAttribute('data-state', 'invited', { timeout: 2_000 });
+  await expect(maxTile).toContainText(/Joining the stage…|壇上に上がる準備中…/);
+  // Named/host room: Max may not learn Jo's name; the tile has a neutral label.
+  await expect(maxTile).toContainText(/Listener|リスナー/);
+  await expect(maxTile.locator('.label > div').first()).toHaveText(/^(Listener|リスナー)$/);
+  // Jo: the pending own tile with a pulsing Start speaking.
+  await expect(jo.locator('#local-tile')).toBeVisible({ timeout: 15_000 });
+  await expect(jo.locator('#local-tile')).toContainText(/Tap 'Start speaking' to go on stage|「話しはじめる」をタップ/);
+  await expect(jo.locator('#start-speaking')).toHaveClass(/pulse/);
+  await expect(jo.locator('#tile-start-speaking')).toBeVisible();
+
+  // Slow down Jo's new connections so "Connecting…" is visible, then start from the tile button.
+  await jo.evaluate(() => {
+    const orig = RTCPeerConnection.prototype.setRemoteDescription;
+    RTCPeerConnection.prototype.setRemoteDescription = function (this: RTCPeerConnection, d?: RTCSessionDescriptionInit) {
+      return new Promise<void>((r) => setTimeout(r, 2500)).then(() => (orig as any).call(this, d));
+    } as any;
+  });
+  await jo.click('#tile-start-speaking');
+  await expect(jo.locator('#local-tile')).toHaveAttribute('data-state', 'connecting');
+  await expect(jo.locator('#tile-start-speaking')).toBeHidden();
+  await expect(hostTile).toHaveAttribute('data-state', /connecting|new/, { timeout: 10_000 });
+  await expect(maxTile).toHaveAttribute('data-state', 'connecting', { timeout: 10_000 });
+  await expect(maxTile).toContainText(/Connecting…|接続中…/);
+  // Then live everywhere.
+  await expect(jo.locator('#stage-status')).toHaveText(/You're on stage|話しています/, { timeout: 30_000 });
+  await expect(jo.locator('#local-tile')).toHaveAttribute('data-state', 'connected');
+  await expect(hostTile).toHaveAttribute('data-state', 'connected', { timeout: 15_000 });
+  await expect(maxTile).toHaveAttribute('data-state', 'connected', { timeout: 15_000 });
+  await expect(maxTile).toHaveAttribute('data-stage', 'live');
+});

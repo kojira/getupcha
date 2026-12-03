@@ -80,6 +80,11 @@ const en = {
   stageConnecting: 'Connecting…',
   stageLive: "You're on stage",
   stageTrouble: 'Having trouble connecting',
+  invitedHost: 'Approved — waiting for them to start',
+  invitedOthers: 'Joining the stage…',
+  notStartedYet: 'Not started yet',
+  tapToGoOnStage: "Tap 'Start speaking' to go on stage",
+  listenerLabel: 'Listener',
 };
 
 const ja: typeof en = {
@@ -162,6 +167,11 @@ const ja: typeof en = {
   stageConnecting: '接続中…',
   stageLive: '話しています',
   stageTrouble: 'つながりにくいです',
+  invitedHost: '許可しました・話しはじめるのを待っています',
+  invitedOthers: '壇上に上がる準備中…',
+  notStartedYet: 'まだ話しはじめていません',
+  tapToGoOnStage: '「話しはじめる」をタップするとステージに上がります',
+  listenerLabel: 'リスナー',
 };
 
 export type Strings = typeof en;
