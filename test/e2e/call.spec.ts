@@ -155,7 +155,7 @@ test('broadcast: host + 1 speaker + 3 listeners, raise hand, chat, forged approv
     expect(['listener', 'unknown']).toContain(liaPeer);
   }
 
-  // Camera stays in the speakers' mesh: the host sees Sam's video, listeners get audio only.
+  // A speaker's camera stays in the mesh: the host sees Sam's video, listeners do not (only the host's camera goes on the feed).
   await sam.click('#camera');
   await expect
     .poll(() => host.evaluate(() => (window as any).__nostrCall.peerViews().filter((p: any) => p.hasVideo).length), { timeout: 20_000 })

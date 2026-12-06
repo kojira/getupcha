@@ -18,6 +18,7 @@ import {
 import { DEFAULT_CONNECT_TIMEOUTS, connectVerdict, type ConnectTimeouts } from './connect';
 import { IdentityVerifier, type IdentityProof, type VerifiedIdentity } from './identity';
 import { Mixer } from './mixer';
+import { feedVideoBitrate, feedVideoScale, type HostVideo } from './video';
 import { RelayPool, type RelayStatus } from './relays';
 import { HostPin, SIGNAL_KIND, decryptSignal, encryptSignal, pairKey, stricterMode, type RoomKeys, type RoomLink, type RoomMode } from './room';
 import {
@@ -152,12 +153,14 @@ export interface SelfView {
   stage: StageState;
   /** the room name ('' = none): from the link (v1) or the join screen, replaced by the host's hello */
   roomName: string;
+  /** the host's camera and layout: our own for the host, else what the host's hello says ('off' until it says) */
+  hostVideo: HostVideo;
 }
 
 export interface FeedStats {
   listeners: number;
   connected: number;
-  /** total audio we send to listeners, kbps */
+  /** total audio and video we send to listeners, kbps */
   uploadKbps: number;
   /** worst packet loss fraction reported by a listener */
   worstLoss: number;
@@ -254,6 +257,8 @@ interface Peer {
   checking: boolean;
   videoSender: RTCRtpSender | null;
   feedSender: RTCRtpSender | null;
+  /** host: the feed's video sender, negotiated with the feed (no track while the camera is off; replaceTrack switches it) */
+  feedVideoSender: RTCRtpSender | null;
   dc: RTCDataChannel | null;
   /** reliable channel for the room background (links with the host only) */
   bgDc: RTCDataChannel | null;
@@ -278,6 +283,10 @@ export class Call {
   private connectTimer: ReturnType<typeof setInterval>;
   private readonly timeouts: ConnectTimeouts;
   private videoTrack: MediaStreamTrack | null = null;
+  /** host: with the camera on, the full-screen layout (true, the default each time the camera turns on) or a stage tile */
+  private videoFull = true;
+  /** others: what the host's hello says about its video */
+  private hostVideoHeard: HostVideo = 'off';
   private left = false;
   private readonly startedAt = Math.floor(Date.now() / 1000);
   private claim: Role;
@@ -395,7 +404,22 @@ export class Call {
       mode: this.mode,
       stage: this.claim === 'speaker' ? stageState(true, this.hostLinkUp(), this.stageSince, Date.now()) : 'idle',
       roomName: this.roomName,
+      hostVideo: this.hostVideo(),
     };
+  }
+
+  /** The host's camera and layout as everyone should show it. */
+  hostVideo(): HostVideo {
+    if (!this.isHost) return this.hostVideoHeard;
+    return this.videoTrack ? (this.videoFull ? 'full' : 'tiles') : 'off';
+  }
+
+  /** Host: full-screen layout or a stage tile while the camera is on; announced in the next hello. */
+  setVideoFull(full: boolean) {
+    if (!this.isHost || this.videoFull === full) return;
+    this.videoFull = full;
+    this.helloSoon();
+    this.emitSelf();
   }
 
   /** Our mesh link to the host is connected, so our audio reaches the host (and its mix). */
@@ -543,6 +567,7 @@ export class Call {
         roomName: this.roomName,
         bg: this.bg?.announce ?? null,
         live: this.liveSpeakers(),
+        video: this.hostVideo(),
         ...(this.mode === 'named-everyone' ? { people: this.peopleList() } : {}),
         ...extra,
       });
@@ -701,6 +726,11 @@ export class Call {
       if (m.people !== undefined && this.mode === 'named-everyone') this.onPeople(m.people);
       const bg = hostBgAnnounce(m, m.from);
       if (bg !== undefined) this.onBgAnnounce(bg);
+      const video = m.video ?? 'off';
+      if (video !== this.hostVideoHeard) {
+        this.hostVideoHeard = video;
+        this.emit();
+      }
       if (this.roster.apply(m)) this.onRosterChanged();
       else this.emitSelf();
     }
@@ -774,6 +804,7 @@ export class Call {
       checking: false,
       videoSender: null,
       feedSender: null,
+      feedVideoSender: null,
       dc: null,
       bgDc: null,
       bgSending: false,
@@ -1033,6 +1064,12 @@ export class Call {
         sendEncodings: [{ maxBitrate: FEED_MAX_BITRATE }],
       });
       peer.feedSender = tr.sender;
+      // The host's camera: always negotiated, so turning it on, off or switching it is a replaceTrack (no renegotiation).
+      peer.feedVideoSender = pc.addTransceiver(this.videoTrack ?? 'video', {
+        direction: 'sendonly',
+        streams: [this.mixer.stream],
+        sendEncodings: [{ maxBitrate: feedVideoBitrate(this.feedVideoCount() + 1), scaleResolutionDownBy: this.feedVideoScale() }],
+      }).sender;
       this.attachDc(peer, pc.createDataChannel('speaking', { ordered: false, maxRetransmits: 0 }));
     }
     // The room background goes over its own reliable channel on links with the
@@ -1082,6 +1119,7 @@ export class Call {
         peer.retried = false;
         peer.autoRetrying = false;
         if (peer.feedSender) void capBitrate(peer.feedSender);
+        if (peer.feedVideoSender) this.applyFeedVideo();
       } else if (s === 'failed') {
         void this.checkConnect(peer);
       } else if (s === 'disconnected' || s === 'connecting' || s === 'new') {
@@ -1340,9 +1378,13 @@ export class Call {
     peer.stream = null;
     peer.videoSender = null;
     peer.feedSender = null;
+    const hadFeedVideo = !!peer.feedVideoSender;
+    peer.feedVideoSender = null;
     peer.pendingIce = [];
     peer.state = 'new';
     this.mixer?.remove(peer.pubkey);
+    // One listener fewer: the others may get more of the video budget.
+    if (hadFeedVideo && !this.left) this.applyFeedVideo();
   }
 
   // Perfect Negotiation (https://w3c.github.io/webrtc-pc/#perfect-negotiation-example)
@@ -1490,7 +1532,12 @@ export class Call {
     this.mixer?.set('self', track);
   }
 
-  /** Adds or removes our camera track on every mesh link (renegotiates). Listeners never get video. */
+  /**
+   * Turns our camera on (or off with null) on every mesh link (renegotiates),
+   * or switches it to another camera with `replaceTrack` (no renegotiation).
+   * The host's camera also goes on each listener feed's own video sender
+   * (`replaceTrack`, never renegotiated). Audio senders are not touched.
+   */
   setVideoTrack(track: MediaStreamTrack | null) {
     const local = this.localStream;
     if (!local) return;
@@ -1498,15 +1545,80 @@ export class Call {
     if (old) local.removeTrack(old);
     this.videoTrack = track;
     if (track) local.addTrack(track);
+    if (track && !old) this.videoFull = true;
     for (const peer of this.peers.values()) {
       const pc = peer.pc;
-      if (!pc || peer.link !== 'mesh' || pc.connectionState === 'closed') continue;
+      if (!pc || pc.connectionState === 'closed') continue;
+      if (peer.feedVideoSender) void peer.feedVideoSender.replaceTrack(track).catch((e) => console.warn('feed video replaceTrack failed', e));
+      if (peer.link !== 'mesh') continue;
+      if (peer.videoSender && track) {
+        const sender = peer.videoSender;
+        void sender.replaceTrack(track).catch((e) => console.warn('video replaceTrack failed', e));
+        continue;
+      }
       if (peer.videoSender) {
         pc.removeTrack(peer.videoSender);
         peer.videoSender = null;
       }
       if (track) peer.videoSender = pc.addTrack(track, local);
     }
+    if (this.isHost) {
+      this.applyFeedVideo();
+      this.helloSoon();
+      this.emitSelf();
+    }
+  }
+
+  /** Host: listener feeds that carry (or will carry) our video. */
+  private feedVideoCount(): number {
+    let n = 0;
+    for (const p of this.peers.values()) if (p.feedVideoSender) n++;
+    return n;
+  }
+
+  /** scaleResolutionDownBy for the current camera on the feeds (at most 540×960). */
+  private feedVideoScale(): number {
+    const s = this.videoTrack?.getSettings();
+    return feedVideoScale(s?.width, s?.height);
+  }
+
+  /**
+   * Host: each feed's video gets an equal share of FEED_VIDEO_BUDGET between
+   * the listeners (120–400 kbps) at most 540×960; again when listeners come or
+   * go, or the camera changes.
+   */
+  private applyFeedVideo() {
+    const n = this.feedVideoCount();
+    if (!n) return;
+    const maxBitrate = feedVideoBitrate(n);
+    const scale = this.feedVideoScale();
+    for (const p of this.peers.values()) {
+      const sender = p.feedVideoSender;
+      if (!sender) continue;
+      const params = sender.getParameters();
+      const enc = params.encodings?.[0];
+      if (!enc || (enc.maxBitrate === maxBitrate && enc.scaleResolutionDownBy === scale)) continue;
+      enc.maxBitrate = maxBitrate;
+      enc.scaleResolutionDownBy = scale;
+      void sender.setParameters(params).catch(() => {
+        /* not supported or the link is closing: the browser's own rate control applies */
+      });
+    }
+  }
+
+  /** Host: the video track and encoding on each listener feed (for the E2E test and debugging). */
+  feedVideo(): { track: string | null; maxBitrate?: number; scale?: number }[] {
+    return [...this.peers.values()]
+      .filter((p) => p.feedVideoSender)
+      .map((p) => {
+        const enc = p.feedVideoSender!.getParameters().encodings?.[0];
+        return { track: p.feedVideoSender!.track?.id ?? null, maxBitrate: enc?.maxBitrate, scale: enc?.scaleResolutionDownBy };
+      });
+  }
+
+  /** The video track on each mesh link (for the E2E test and debugging). */
+  meshVideo(): (string | null)[] {
+    return [...this.peers.values()].filter((p) => p.link === 'mesh' && p.pc).map((p) => p.videoSender?.track?.id ?? null);
   }
 
   peerViews(): PeerView[] {
@@ -1522,7 +1634,8 @@ export class Call {
         state: p.state,
         retrying: p.autoRetrying && p.state !== 'connected' && p.state !== 'failed',
         stream: p.stream,
-        hasVideo: !!p.stream?.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted),
+        // A feed's video is the host's camera: shown while the host says it is on.
+        hasVideo: (p.link !== 'feed' || this.hostVideoHeard !== 'off') && !!p.stream?.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted),
         stage: p.role === 'host' ? null : stageMemberState(this.roster.has(p.pubkey), p.claim === 'speaker', connected),
         inviteStale: false,
         placeholder: false,
@@ -1603,7 +1716,7 @@ export class Call {
       connected++;
       let sent = 0;
       (await p.pc.getStats()).forEach((r: any) => {
-        if (r.type === 'outbound-rtp' && r.kind === 'audio') sent += r.bytesSent ?? 0;
+        if (r.type === 'outbound-rtp') sent += r.bytesSent ?? 0;
         else if (r.type === 'remote-inbound-rtp' && r.kind === 'audio' && typeof r.fractionLost === 'number') {
           worstLoss = Math.max(worstLoss, r.fractionLost);
         } else if (r.type === 'candidate-pair' && r.nominated && typeof r.availableOutgoingBitrate === 'number') {

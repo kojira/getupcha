@@ -2,6 +2,7 @@
 import { parseBgAnnounce, type BgAnnounce } from './background';
 import { parseIdentityProof, type IdentityProof } from './identity';
 import { cleanRoomName, isRoomMode, type RoomMode } from './room';
+import { isHostVideo, type HostVideo } from './video';
 
 /**
  * How a participant presents itself; travels inside the encrypted message.
@@ -115,6 +116,8 @@ export interface SignalMessage {
    * come over a data channel and must match `hash`.
    */
   bg?: BgAnnounce | null;
+  /** host hello: its camera and layout (`off`, a stage `tiles`, or `full` screen); absent = off */
+  video?: HostVideo;
   /** sender clock, ms */
   ts: number;
 }
@@ -258,6 +261,8 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
     if (bg === undefined) delete m.bg;
     else m.bg = bg;
   }
+  // An unknown video layout (a newer client?) is dropped, not the whole hello.
+  if (m.video !== undefined && !(m.type === 'hello' && isHostVideo(m.video))) delete m.video;
   return m as SignalMessage;
 }
 
