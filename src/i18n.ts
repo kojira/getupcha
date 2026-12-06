@@ -165,6 +165,10 @@ const en = {
   scrimLight: 'Light',
   scrimMedium: 'Medium',
   scrimStrong: 'Strong',
+  clearView: 'See the background clearly',
+  showComments: 'Show comments',
+  showCommentsUnread: (n: number) => `Show comments (${n} new)`,
+  clearViewHint: 'Tap to show comments',
 };
 
 const ja: typeof en = {
@@ -332,6 +336,10 @@ const ja: typeof en = {
   scrimLight: '弱',
   scrimMedium: '中',
   scrimStrong: '強',
+  clearView: '背景をはっきり見る',
+  showComments: 'コメントを表示',
+  showCommentsUnread: (n: number) => `コメントを表示（新着 ${n} 件）`,
+  clearViewHint: 'タップでコメントを表示',
 };
 
 export type Strings = typeof en;

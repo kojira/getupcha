@@ -525,3 +525,33 @@ button.pulse { animation: pulse 1.4s ease-in-out infinite; box-shadow: 0 0 0 0 v
 .segment:has(input:checked) { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
 .segment:has(input:focus-visible) { outline: 3px solid var(--md-primary); outline-offset: -3px; }
 .segmented[disabled] .segment { cursor: default; }
+
+/*
+ * Clear view (per viewer, local): the chat section fades out (it keeps its
+ * place, so the stage does not jump), the scrim goes away, the avatars shrink a
+ * little and the bottom bar turns see-through until touched. A hint chip says
+ * how to come back.
+ */
+/* the fade runs only while toggling (data-clear-view-fade), so a host's scrim change still applies at once */
+#app[data-clear-view-fade] .chat { transition: opacity 0.2s ease, visibility 0.2s; }
+#app[data-clear-view-fade] .room-bg::after { transition: opacity 0.2s ease; }
+#app[data-clear-view-fade] .controls { transition: background-color 0.2s, opacity 0.2s; }
+#app.clear-view .chat { opacity: 0; visibility: hidden; }
+#app.clear-view .room-bg::after { opacity: 0; }
+#app.clear-view .tiles[data-count='1'] { --avatar: min(96px, 26vw, 13dvh); }
+#app.clear-view .tiles[data-count='2'] { --avatar: min(72px, 20vw, 10dvh); }
+#app.clear-view .controls { background: transparent; opacity: 0.6; }
+#app.clear-view .controls:hover, #app.clear-view .controls:focus-within { opacity: 1; transition: opacity 0.2s; }
+#app.clear-view .stage .label, #app.clear-view .stage-top { text-shadow: 0 0 3px var(--room-bg-scrim), 0 0 8px var(--room-bg-scrim); }
+/* without the scrim, the top bar keeps a soft fade of the theme's surface colour behind it */
+#app.clear-view .top-bar { background: linear-gradient(color-mix(in srgb, var(--room-bg-scrim) 85%, transparent) 0%, color-mix(in srgb, var(--room-bg-scrim) 55%, transparent) 70%, transparent); }
+#clear-view .count-badge { top: 2px; right: 0; }
+.clear-view-hint {
+  position: fixed; z-index: 25; left: 50%; bottom: calc(var(--sp-4) + 96px + var(--safe-b)); transform: translateX(-50%);
+  background: var(--md-inverse-surface); color: var(--md-inverse-on-surface); border: 0; box-shadow: var(--elev-2); pointer-events: none;
+  animation: clear-view-hint 2s ease both;
+}
+@keyframes clear-view-hint { 0%, 100% { opacity: 0; } 10%, 85% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .clear-view-hint { animation: none; }
+}

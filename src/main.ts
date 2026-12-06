@@ -1227,6 +1227,89 @@ function showCall(s: CallSetup) {
   }).observe(chatLog);
   newMessages.onclick = scrollChatToBottom;
 
+  /**
+   * Clear view (local only, never sent): hides the whole chat section, drops
+   * the scrim and fades the controls so the background shows. Entered and left
+   * by the eye button, the "h" key, or a short tap (<10 px, <300 ms, no scroll,
+   * no text selected) on an empty part of the chat — in clear view, anywhere in
+   * the empty middle. Chat lines arriving meanwhile count on the button.
+   */
+  const clearViewButton = iconButton('visibility_off', t.clearView, { id: 'clear-view' });
+  clearViewButton.setAttribute('aria-pressed', 'false');
+  const clearViewHint = el('div', { className: 'chip clear-view-hint', id: 'clear-view-hint', role: 'status', textContent: t.clearViewHint, hidden: true });
+  let clearView = false;
+  let clearViewUnread = 0;
+  let clearViewHintTimer: ReturnType<typeof setTimeout> | null = null;
+  let clearViewFadeTimer: ReturnType<typeof setTimeout> | null = null;
+  const renderClearView = () => {
+    app.classList.toggle('clear-view', clearView);
+    chatSection.inert = clearView;
+    clearViewButton.setAttribute('aria-pressed', String(clearView));
+    setIcon(clearViewButton, clearView ? 'visibility' : 'visibility_off');
+    setLabel(clearViewButton, !clearView ? t.clearView : clearViewUnread ? t.showCommentsUnread(clearViewUnread) : t.showComments);
+    setBadge(clearViewButton, clearView ? clearViewUnread : 0);
+  };
+  const setClearView = (on: boolean) => {
+    if (on === clearView) return;
+    // Focus never stays inside the hidden chat.
+    if (on && chatSection.contains(document.activeElement)) clearViewButton.focus({ preventScroll: true });
+    clearView = on;
+    clearViewUnread = 0;
+    if (clearViewHintTimer) clearTimeout(clearViewHintTimer);
+    clearViewHint.hidden = !on;
+    clearViewHintTimer = on ? setTimeout(() => (clearViewHint.hidden = true), 2000) : null;
+    app.dataset.clearViewFade = '';
+    if (clearViewFadeTimer) clearTimeout(clearViewFadeTimer);
+    clearViewFadeTimer = setTimeout(() => delete app.dataset.clearViewFade, 300);
+    renderClearView();
+    if (!on && chatStick) scrollChatToBottom();
+  };
+  clearViewButton.onclick = () => setClearView(!clearView);
+  const clearViewEvents = new AbortController();
+  /** Where a tap toggles: never on a control, a message, the input, a tile or a sheet. */
+  const NOT_EMPTY = 'button, a, input, textarea, select, label, form, li, .tile, .top-bar, .controls, .sheet-host, .host-ended, .notices, .snackbar';
+  let tap: { id: number; x: number; y: number; at: number; scrolled: boolean } | null = null;
+  const tapTarget = (target: EventTarget | null) => {
+    if (!(target instanceof Element) || !app.contains(target) || target.closest(NOT_EMPTY)) return false;
+    return clearView || chatSection.contains(target);
+  };
+  app.addEventListener(
+    'pointerdown',
+    (e) => {
+      tap = e.isPrimary && e.button === 0 && tapTarget(e.target) ? { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, scrolled: false } : null;
+    },
+    { signal: clearViewEvents.signal },
+  );
+  app.addEventListener('pointercancel', () => (tap = null), { signal: clearViewEvents.signal });
+  chatLog.addEventListener('scroll', () => tap && (tap.scrolled = true), { signal: clearViewEvents.signal });
+  app.addEventListener(
+    'pointerup',
+    (e) => {
+      const down = tap;
+      tap = null;
+      if (!down || down.id !== e.pointerId || down.scrolled) return;
+      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) >= 10 || e.timeStamp - down.at >= 300) return;
+      if (!tapTarget(e.target)) return;
+      const sel = getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+      setClearView(!clearView);
+    },
+    { signal: clearViewEvents.signal },
+  );
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key !== 'h' && e.key !== 'H') return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || openSheets.size) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('input, textarea, select, [contenteditable], .dialog-host, .crop-dialog')) return;
+      if (document.querySelector('.dialog-host, .crop-dialog')) return;
+      e.preventDefault();
+      setClearView(!clearView);
+    },
+    { signal: clearViewEvents.signal },
+  );
+
   // Controls (bottom bar).
   const hand = iconButton('back_hand', t.raiseHand, { id: 'hand', hidden: isHost });
   hand.setAttribute('aria-pressed', 'false');
@@ -1260,8 +1343,9 @@ function showCall(s: CallSetup) {
       tiles,
     ),
     chatSection,
+    clearViewHint,
     feedAudio,
-    el('nav', { className: 'controls', id: 'controls' }, hand, stopSpeak, startSpeak, bgButton, camera, mute, leave),
+    el('nav', { className: 'controls', id: 'controls' }, clearViewButton, hand, stopSpeak, startSpeak, bgButton, camera, mute, leave),
     toast,
     infoSheet.root,
     handsSheet.root,
@@ -1640,6 +1724,10 @@ function showCall(s: CallSetup) {
     li.dataset.role = m.role;
     if (m.mine) li.className = 'mine';
     appendChatLine(li);
+    if (clearView && !m.mine) {
+      clearViewUnread++;
+      renderClearView();
+    }
   }
 
   /** Adds a line to the log; follows it if the reader is at the bottom (always for our own), else shows the pill. */
@@ -1818,6 +1906,11 @@ function showCall(s: CallSetup) {
     for (const sheet of [...openSheets]) sheet.close();
     doLeave();
     removeEventListener('pagehide', doLeave);
+    clearViewEvents.abort();
+    if (clearViewHintTimer) clearTimeout(clearViewHintTimer);
+    if (clearViewFadeTimer) clearTimeout(clearViewFadeTimer);
+    app.classList.remove('clear-view');
+    delete app.dataset.clearViewFade;
     history.replaceState(null, '', location.pathname + location.search);
     document.title = t.title;
     setRoomBackground(bgLayer, null);
