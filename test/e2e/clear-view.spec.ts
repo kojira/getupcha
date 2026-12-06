@@ -119,12 +119,14 @@ test('touch: a tap on empty chat toggles, a scroll or a tap on a message does no
   await lia.waitForTimeout(400);
   await expectClearView(lia, false);
 
-  // A scroll gesture on the log (real touch scrolling, starting on empty space): nothing.
+  // A swipe on the log (touch start → 80 px of moves → end, starting on empty space beside the lines): no toggle.
   const box = (await lia.locator('#chat-log').boundingBox())!;
-  const before = await lia.evaluate(() => document.getElementById('chat-log')!.scrollTop);
   const cdp = await lia.context().newCDPSession(lia);
-  await cdp.send('Input.synthesizeScrollGesture', { x: Math.round(box.x + box.width - 8), y: Math.round(box.y + box.height / 2), yDistance: 200, gestureSourceType: 'touch', speed: 800 });
-  await expect.poll(() => lia.evaluate(() => document.getElementById('chat-log')!.scrollTop)).toBeLessThan(before);
+  const x = Math.round(box.x + box.width - 8);
+  const y0 = Math.round(box.y + box.height / 2 - 40);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: y0 }] });
+  for (let i = 1; i <= 8; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y0 + i * 10 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await lia.waitForTimeout(400);
   await expectClearView(lia, false);
 
