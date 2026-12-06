@@ -76,6 +76,7 @@ import {
   type CropRect,
 } from './crop';
 import { logoButton } from './logo';
+import { CAMERA_KEY, cameraConstraints, mirrorSelfView, parseCameraChoice, type CameraChoice } from './video';
 
 // localStorage keys keep the first project name so saved names/settings survive the rename.
 const NAME_KEY = 'nostr-call:name';
@@ -1146,11 +1147,15 @@ function makeTile(name: string, isLocal: boolean): TileParts {
   const actions = el('div', { className: 'tile-actions' }, retry, remove);
   const root = el('div', { className: 'tile' }, avatarWrap, video, el('div', { className: 'label' }, nameEl, el('div', { className: 'meta' }, subEl, stateEl)), actions);
   const syncRatio = () => {
-    if (video.videoWidth && video.videoHeight) root.style.setProperty('--ar', `${video.videoWidth} / ${video.videoHeight}`);
+    if (!video.videoWidth || !video.videoHeight) return;
+    root.style.setProperty('--ar', `${video.videoWidth} / ${video.videoHeight}`);
+    root.dataset.shape = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
   };
   video.onloadedmetadata = syncRatio;
   video.onresize = syncRatio;
-  video.onclick = () => root.classList.toggle('fullscreen');
+  video.onclick = () => {
+    if (!root.classList.contains('stage-video')) root.classList.toggle('fullscreen');
+  };
   let audio: HTMLAudioElement | null = null;
   if (!isLocal) {
     audio = el('audio', { autoplay: true });
@@ -1424,7 +1429,10 @@ function showCall(s: CallSetup) {
   const NOT_EMPTY = 'button, a, input, textarea, select, label, form, li, .tile, .top-bar, .controls, .sheet-host, .host-ended, .notices, .snackbar';
   let tap: { id: number; x: number; y: number; at: number; scrolled: boolean } | null = null;
   const tapTarget = (target: EventTarget | null) => {
-    if (!(target instanceof Element) || !app.contains(target) || target.closest(NOT_EMPTY)) return false;
+    if (!(target instanceof Element) || !app.contains(target)) return false;
+    // The full-screen video counts as empty space (in clear view a tap on it brings the chat back).
+    const hit = target.closest(NOT_EMPTY);
+    if (hit && !(hit.classList.contains('stage-video') && !target.closest('button'))) return false;
     return clearView || chatSection.contains(target);
   };
   app.addEventListener(
@@ -1474,6 +1482,15 @@ function showCall(s: CallSetup) {
   const mute = iconButton('mic_off', t.micOn, { id: 'mute', className: 'fab', hidden: !isHost });
   const camera = iconButton('videocam_off', t.cameraOn, { id: 'camera', hidden: !isHost });
   camera.setAttribute('aria-pressed', 'false');
+  // With the camera on: flip front/back (touch devices), pick a camera, and (host) full screen or a stage tile.
+  const cameraFlip = iconButton('cameraswitch', t.cameraFlip, { id: 'camera-flip', hidden: true });
+  const cameraPickButton = iconButton('video_settings', t.cameraPick, { id: 'camera-pick' });
+  const videoLayout = iconButton('fullscreen_exit', t.videoTile, { id: 'video-layout', hidden: true });
+  videoLayout.setAttribute('aria-pressed', 'true');
+  const videoTools = el('div', { className: 'video-tools', id: 'video-tools', hidden: true }, videoLayout, cameraFlip, cameraPickButton);
+  const cameraList = el('div', { className: 'camera-list', id: 'camera-list', role: 'radiogroup' });
+  cameraList.setAttribute('aria-label', t.cameraPick);
+  const cameraSheet = makeSheet('camera-sheet', t.cameraPick, cameraList);
   const leave = iconButton('call_end', t.leave, { id: 'leave', className: 'danger' });
 
   app.append(
@@ -1498,11 +1515,13 @@ function showCall(s: CallSetup) {
     ),
     chatSection,
     clearViewHint,
+    videoTools,
     feedAudio,
     el('nav', { className: 'controls', id: 'controls' }, clearViewButton, hand, stopSpeak, startSpeak, bgButton, camera, mute, leave),
     toast,
     infoSheet.root,
     handsSheet.root,
+    cameraSheet.root,
     ...(bgSheet ? [bgSheet.root] : []),
   );
   fitVisualViewport();
@@ -1531,9 +1550,27 @@ function showCall(s: CallSetup) {
     toastTimer = setTimeout(() => (toast.hidden = true), 5000);
   }
 
-  /** Lays out the stage: how many members are shown and how many have video. */
+  /**
+   * The host's video in the full-screen layout (the host chose it and its
+   * video is here): the host's own tile, or the host's tile on the mesh or the
+   * listener feed. null = the normal stage.
+   */
+  function stageVideoTile(): TileParts | null {
+    if (call.selfView().hostVideo !== 'full') return null;
+    const tile = isHost ? local : [...remote.values()].find((p) => p.root.dataset.role === 'host');
+    return tile && !tile.root.hidden && tile.root.classList.contains('has-video') ? tile : null;
+  }
+  /**
+   * Lays out the stage: how many members are shown and how many have video.
+   * In the full-screen layout the host's video fills the room behind
+   * everything; the others are counted (and shown) as small tiles over it.
+   */
   function layoutStage() {
-    const shown = [...tiles.children].filter((c) => !(c as HTMLElement).hidden);
+    const full = stageVideoTile();
+    for (const c of tiles.children) c.classList.toggle('stage-video', c === full?.root);
+    app.classList.toggle('video-full', !!full);
+    if (full) full.root.classList.remove('fullscreen');
+    const shown = [...tiles.children].filter((c) => !(c as HTMLElement).hidden && c !== full?.root);
     tiles.dataset.count = String(shown.length);
     tiles.dataset.videos = String(shown.filter((c) => c.classList.contains('has-video')).length);
   }
@@ -1731,6 +1768,7 @@ function showCall(s: CallSetup) {
     stopSpeak.hidden = self.role !== 'speaker';
     mute.hidden = !speaking;
     camera.hidden = !speaking;
+    renderCamera();
     local.root.hidden = !(speaking || self.approved || connecting);
     renderMute();
     // Our own tile: approved → "Tap Start speaking", then Connecting… (spinner), then on stage.
@@ -1799,14 +1837,16 @@ function showCall(s: CallSetup) {
         tile.stream = meshStream;
         tile.meter?.stop();
         tile.meter = meshStream ? new SpeakingMeter(s.audioCtx, meshStream) : null;
-        tile.video.srcObject = meshStream;
         if (tile.audio) {
           tile.audio.srcObject = meshStream;
           if (meshStream) tile.audio.play().catch(() => (tapListen.hidden = false));
         }
       }
       if (tile.meter && meshStream) tile.meter.refresh();
-      const hasVideo = p.link === 'mesh' && p.hasVideo;
+      // Video: a mesh peer's camera, or the host's camera on our listener feed (its audio plays from feedAudio).
+      const videoStream = p.link === 'mesh' || (p.link === 'feed' && p.role === 'host') ? p.stream : null;
+      if (tile.video.srcObject !== videoStream) tile.video.srcObject = videoStream;
+      const hasVideo = !!videoStream && p.hasVideo;
       setTileVideo(tile, hasVideo);
       if (hasVideo) tile.video.play().catch(() => {});
     }
@@ -1966,6 +2006,7 @@ function showCall(s: CallSetup) {
   function stopLocalMedia() {
     camTrack?.stop();
     camTrack = null;
+    cameraSheet.close();
     setTileVideo(local, false);
     local.video.srcObject = null;
     renderCamera();
@@ -2024,8 +2065,108 @@ function showCall(s: CallSetup) {
     setLabel(camera, on ? t.cameraOff : t.cameraOn);
     camera.setAttribute('aria-pressed', String(on));
     camera.classList.toggle('on', on);
+    videoTools.hidden = !on || camera.hidden;
+    cameraFlip.hidden = navigator.maxTouchPoints === 0;
+    const full = call.selfView().hostVideo === 'full';
+    videoLayout.hidden = !isHost;
+    setIcon(videoLayout, full ? 'fullscreen_exit' : 'fullscreen');
+    setLabel(videoLayout, full ? t.videoTile : t.videoFull);
+    videoLayout.setAttribute('aria-pressed', String(full));
+    // Mirror the self view for a front (or desktop) camera only.
+    local.root.dataset.facing = camTrack?.getSettings().facingMode ?? '';
+    local.root.classList.toggle('mirrored', !!camTrack && mirrorSelfView(camTrack.getSettings().facingMode));
     layoutStage();
   }
+  videoLayout.onclick = () => call.setVideoFull(call.selfView().hostVideo !== 'full');
+
+  /** The camera picked last on this device (a device, or front/back). */
+  let cameraChoice: CameraChoice = parseCameraChoice(localStorage.getItem(CAMERA_KEY));
+  const saveCameraChoice = (c: CameraChoice) => {
+    cameraChoice = c;
+    try {
+      localStorage.setItem(CAMERA_KEY, JSON.stringify(c));
+    } catch {
+      /* private mode: just not remembered */
+    }
+  };
+  /** Opens the camera: the saved choice, or the default camera if that one is gone. Portrait on a portrait screen. */
+  async function openCamera(choice: CameraChoice): Promise<MediaStreamTrack> {
+    const portrait = matchMedia('(orientation: portrait)').matches;
+    try {
+      return (await navigator.mediaDevices.getUserMedia({ video: cameraConstraints(choice, portrait) })).getVideoTracks()[0];
+    } catch (e) {
+      if (!choice.deviceId) throw e;
+      return (await navigator.mediaDevices.getUserMedia({ video: cameraConstraints({}, portrait) })).getVideoTracks()[0];
+    }
+  }
+  function showLocalVideo(track: MediaStreamTrack) {
+    camTrack = track;
+    local.video.srcObject = new MediaStream([track]);
+    setTileVideo(local, true);
+    void local.video.play().catch(() => {});
+  }
+  /**
+   * Switches the live camera: the old one stops first (phones often cannot
+   * open two at once), the new one replaces it on every sender (replaceTrack,
+   * no renegotiation; audio untouched). If it fails, the old choice comes back.
+   */
+  let switchingCamera = false;
+  async function switchCamera(choice: CameraChoice) {
+    if (!camTrack || switchingCamera) return;
+    switchingCamera = true;
+    const before = cameraChoice;
+    camTrack.stop();
+    try {
+      let track: MediaStreamTrack;
+      try {
+        track = await openCamera(choice);
+        saveCameraChoice(choice);
+      } catch {
+        showToast(t.cameraError, true);
+        track = await openCamera(before);
+      }
+      if (!camTrack) {
+        // Turned off meanwhile.
+        track.stop();
+        return;
+      }
+      showLocalVideo(track);
+      call.setVideoTrack(track);
+    } catch {
+      call.setVideoTrack(null);
+      camTrack = null;
+      setTileVideo(local, false);
+      local.video.srcObject = null;
+    } finally {
+      switchingCamera = false;
+      renderCamera();
+    }
+  }
+  cameraFlip.onclick = () => {
+    const facing = camTrack?.getSettings().facingMode ?? cameraChoice.facing ?? 'user';
+    void switchCamera({ facing: facing === 'environment' ? 'user' : 'environment' });
+  };
+  cameraPickButton.onclick = async () => {
+    const current = camTrack?.getSettings().deviceId;
+    let cams: MediaDeviceInfo[] = [];
+    try {
+      cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    } catch {
+      /* no list: the sheet says so */
+    }
+    cameraList.replaceChildren(
+      ...cams.map((d, i) => {
+        const input = el('input', { type: 'radio', name: 'camera-device', value: d.deviceId, checked: d.deviceId === current });
+        input.onchange = () => {
+          cameraSheet.close();
+          if (d.deviceId !== camTrack?.getSettings().deviceId) void switchCamera({ deviceId: d.deviceId });
+        };
+        return el('label', { className: 'radio' }, input, icon('videocam'), el('span', { className: 'ellipsis', textContent: d.label || t.cameraNumbered(i + 1) }));
+      }),
+    );
+    if (!cams.length) cameraList.append(el('p', { className: 'body-medium muted', textContent: t.cameraError }));
+    cameraSheet.open();
+  };
 
   camera.onclick = async () => {
     if (camTrack) {
@@ -2034,14 +2175,11 @@ function showCall(s: CallSetup) {
       camTrack = null;
       setTileVideo(local, false);
       local.video.srcObject = null;
+      cameraSheet.close();
     } else {
       try {
-        const cam = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } } });
-        camTrack = cam.getVideoTracks()[0];
+        showLocalVideo(await openCamera(cameraChoice));
         call.setVideoTrack(camTrack);
-        local.video.srcObject = new MediaStream([camTrack]);
-        setTileVideo(local, true);
-        void local.video.play().catch(() => {});
       } catch {
         showToast(t.cameraError, true);
         return;

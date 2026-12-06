@@ -533,8 +533,9 @@ reveals the **viewer's** IP address to the image host.
 - **Mix**: WebAudio `MediaStreamAudioDestinationNode` with the host mic and
   every speaker's received mesh audio (`src/mixer.ts`). The same track goes to
   every listener.
-- **Video**: the camera toggle (host/speakers) adds video to mesh links only.
-  Listeners get audio only in v2.
+- **Video**: the camera toggle (host/speakers) adds video to the mesh links.
+  The **host's** camera also goes to every listener (v12, below); speakers'
+  cameras stay in the mesh.
 - Later renegotiation (camera on/off) may come from either side, so we use
   **Perfect Negotiation**: the larger pubkey is the "polite" peer.
 - Trickle ICE over the same channel, batched (candidates gathered within
@@ -625,7 +626,8 @@ link that is not up (and at once on `connectionState === 'failed'`):
   centred horizontally, at the top. Video tiles show the video first (the self view mirrored), with
   the label at the bottom edge over a scrim; a solo video fills the stage,
   with 2+ members videos take two columns and the others shrink to circles.
-  Tapping a video toggles an in-page full screen.
+  Tapping a video toggles an in-page full screen. The host's video in the
+  full-screen layout: see "Video broadcast (v12)".
 - The join screen: name, Guest/Account, mode, Join without scrolling; the
   relays are behind the settings icon, the long notes behind ⓘ.
 - iOS Safari: `playsinline`, audio started from the Join tap; if autoplay is
@@ -700,13 +702,42 @@ Every subscriber receives all events under the room tag (relays cannot filter
 by the encrypted `to`), so each client downloads ≈ 3.4 small events/s and
 drops the ones not for it after decrypting. Fine for 30; it grows with N.
 
+## Video broadcast (v12)
+
+- **Capture**: portrait 720×1280 when the screen is portrait (phones), else
+  1280×720, with an `aspectRatio` hint; front camera by default. The
+  broadcaster can flip front/back (touch devices) or pick a device from the
+  camera list (`enumerateDevices`); the choice is kept in localStorage
+  (`nostr-call:camera`). Only a front (or desktop) camera's self view is
+  mirrored. Switching cameras is a `replaceTrack` on every sender (mesh and
+  feed): no renegotiation, audio untouched.
+- **Listener feeds**: each feed has its own `sendonly` video transceiver,
+  negotiated with the feed from the start (no track while the camera is off),
+  so the camera on/off and switches are `replaceTrack` only. Bitrate: 4 Mbps
+  in total split between the listeners, clamped to 120–400 kbps per feed
+  (`feedVideoBitrate`), recomputed when listeners come or go; encoded at most
+  540×960 (`scaleResolutionDownBy`).
+- **Layout**: the host's signed hello says `video: off | tiles | full`. With
+  `full` (the default each time the camera turns on) everyone shows the host's
+  video filling the room behind the top bar, the chat and the controls
+  (dark-scheme overlays on gradient scrims); other stage members are small
+  circles/tiles over it. A portrait video on a wide screen is shown whole with
+  black bars (`contain`), not stretched. The host's fullscreen button switches
+  to `tiles` (the normal stage tile) and back. Clear view leaves only the video
+  and the eye button. Audio-only rooms are unchanged.
+
 ## Upload (host direct fan-out)
 
 Opus at ≤ 40 kbps per listener: measured in the E2E test (4 listeners, fake
 mic) ≈ 120 kbps total, ≈ 30 kbps each. Expect 32–40 kbps × N: ~0.5–0.6 Mbps
 for 15 listeners, ~1–1.2 Mbps for 30, plus the speaker mesh (~40 kbps per
 speaker each way). Most home/4G uplinks handle that; the host UI shows the
-current upload and warns on loss.
+current upload (audio and video) and warns on loss.
+
+With the camera on, add the listener video: 400 kbps each up to 10 listeners,
+then 4 Mbps shared (≈ 4 Mbps + audio for 10–33 listeners), and 120 kbps each
+beyond 33 (≈ 6 Mbps for 50). A weak uplink lowers it further (the browser's
+congestion control); the speaker mesh video comes on top.
 
 ## Privacy (shown in the UI)
 
@@ -753,8 +784,8 @@ modes, speaker "connecting" feedback.
 - **More linked accounts**: Google, Discord, X, GitHub (Nostr and Bluesky are
   done, see "Linked identities"). They need a proof others can check without
   our servers; open decisions on how they are shown.
-- **Video for listeners**: v2 sends listeners audio only. A camera feed to
-  listeners would multiply the host's upload (hundreds of kbps × N).
+- **Speakers' video for listeners**: only the host's camera goes to listeners
+  (v12); a speaker's camera would need the host to forward it (more upload).
 - **Beyond host fan-out (only if needed, > ~30 listeners or weak uplinks)**:
   listeners re-forward the mixed stream to other listeners (a peer cascade /
   tree), still serverless. Open questions: tree building and repair when a

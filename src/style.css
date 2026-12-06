@@ -4,7 +4,8 @@
  * screen (top bar, stage, bottom bar); long texts live in bottom sheets.
  */
 /* dark scheme: the default, and when the OS or the toggle says dark */
-:root, :root[data-theme='dark'] {
+:root, :root[data-theme='dark'],
+#app.video-full > :is(.top-bar, .stage, .chat, .controls, .video-tools) {
   color-scheme: dark;
   /* color roles (M3 baseline dark, violet primary) */
   --md-primary: #cfbcff;
@@ -312,7 +313,8 @@ details summary:hover { background: color-mix(in srgb, var(--md-primary) 8%, tra
 
 /* video tiles: video first; the label overlays only at the bottom edge over a scrim */
 .tile video { display: block; width: 100%; height: 100%; object-fit: cover; background: #000; border-radius: var(--shape-lg); cursor: zoom-in; }
-#local-tile video { transform: scaleX(-1); }
+/* the self view is mirrored for a front (or desktop) camera only */
+#local-tile.mirrored video { transform: scaleX(-1); }
 .tile.has-video { width: 100%; aspect-ratio: var(--ar, 4 / 3); max-height: 100%; gap: 0; overflow: hidden; border-radius: var(--shape-lg); box-shadow: 0 0 0 3px transparent; }
 .tile.has-video.speaking { box-shadow: 0 0 0 3px var(--md-success); }
 .tile.has-video .avatar-wrap { display: none; }
@@ -550,3 +552,69 @@ button.pulse { animation: pulse 1.4s ease-in-out infinite; box-shadow: 0 0 0 0 v
 @media (prefers-reduced-motion: reduce) {
   .clear-view-hint { animation: none; }
 }
+
+/*
+ * Camera tools (with the camera on): full screen or a stage tile (host),
+ * front/back flip (touch devices) and the camera list, as small round buttons
+ * at the top right under the top bar.
+ */
+.video-tools {
+  position: absolute; z-index: 5; top: calc(64px + var(--safe-t)); right: calc(var(--sp-2) + var(--safe-r));
+  display: flex; flex-direction: column; gap: var(--sp-2);
+}
+.video-tools .icon-btn { background: rgba(0, 0, 0, 0.45); color: #fff; }
+.video-tools .icon-btn[aria-pressed='true'] { background: rgba(255, 255, 255, 0.9); color: #1d1b20; }
+.camera-list { display: grid; gap: var(--sp-1); }
+
+/*
+ * Full-screen video (the host's choice, sent in its hello): the host's video
+ * fills the room behind everything (cover when its shape matches the screen,
+ * else whole with black bars, so a portrait video on a wide screen is centred,
+ * not stretched). The top bar, the other stage members (small circles), the
+ * chat and the controls lie over it in the dark scheme (white text, see the
+ * colour roles at the top) on gradient scrims. Clear view leaves only the
+ * video and the eye button.
+ */
+#app.video-full .tile.stage-video {
+  position: fixed; inset: 0; z-index: -1; width: 100vw; height: 100dvh; max-height: none; aspect-ratio: auto;
+  border-radius: 0; background: #000; box-shadow: none;
+}
+#app.video-full .tile.stage-video video { border-radius: 0; object-fit: cover; cursor: default; }
+@media (orientation: portrait) { #app.video-full .tile.stage-video[data-shape='landscape'] video { object-fit: contain; } }
+@media (orientation: landscape) { #app.video-full .tile.stage-video[data-shape='portrait'] video { object-fit: contain; } }
+#app.video-full .tile.stage-video > :not(video) { display: none; }
+#app.video-full > :is(.top-bar, .stage, .chat, .controls, .video-tools) {
+  --md-surface-container-highest: rgba(32, 30, 36, 0.6);
+  color: var(--md-on-surface);
+}
+#app.video-full .top-bar { background: linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0.25) 70%, transparent); }
+#app.video-full .stage { flex: none; max-height: 40%; }
+#app.video-full .tiles { --avatar: 44px; gap: var(--sp-2); padding: var(--sp-1) 0; }
+#app.video-full .tiles .tile:not(.stage-video) { width: calc(var(--avatar) + 2 * var(--sp-4)); gap: var(--sp-1); }
+#app.video-full .tiles .tile.has-video:not(.stage-video) { width: 96px; max-height: none; aspect-ratio: var(--ar, 3 / 4); }
+#app.video-full .tiles .tile .name { font-size: 0.75rem; line-height: 1rem; }
+#app.video-full .tiles .tile .sub { display: none; }
+#app.video-full .stage .label, #app.video-full .stage-top, #app.video-full .chat-log li { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8), 0 0 6px rgba(0, 0, 0, 0.5); }
+#app.video-full .chat {
+  flex: 0 1 38%; margin-top: auto; border-top: 0; border-radius: 0; -webkit-backdrop-filter: none; backdrop-filter: none;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.45) 35%, rgba(0, 0, 0, 0.6));
+  -webkit-mask-image: linear-gradient(transparent, #000 var(--sp-5)); mask-image: linear-gradient(transparent, #000 var(--sp-5));
+}
+#app.video-full .chat-log:empty::before { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8); }
+#app.video-full .controls { background: rgba(0, 0, 0, 0.6); }
+#app.video-full.clear-view > :is(.top-bar, .video-tools),
+#app.video-full.clear-view .stage-top,
+#app.video-full.clear-view .tiles > .tile:not(.stage-video),
+#app.video-full.clear-view .controls > :not(#clear-view) { visibility: hidden; opacity: 0; }
+#app.video-full.clear-view .controls { background: transparent; opacity: 1; }
+#app.video-full.clear-view #clear-view { background: rgba(0, 0, 0, 0.45); color: #fff; }
+#app[data-clear-view-fade].video-full > :is(.top-bar, .video-tools),
+#app[data-clear-view-fade].video-full .stage-top,
+#app[data-clear-view-fade].video-full .tiles > .tile:not(.stage-video),
+#app[data-clear-view-fade].video-full .controls > * { transition: opacity 0.2s ease, visibility 0.2s; }
+@media (prefers-reduced-transparency: reduce) {
+  #app.video-full .chat { background: rgba(0, 0, 0, 0.8); }
+}
+/* chat names stay light over the video (the success green would vanish in a green picture) */
+#app.video-full .chat-name { color: #e8def8; }
+#app.video-full li.mine .chat-name { color: #c8f0d0; }

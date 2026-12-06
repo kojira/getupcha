@@ -129,8 +129,12 @@ plc.directory, the account's PDS and public.api.bsky.app, which see your IP
 address. Details and limits: DESIGN.md, "Linked identities". Next:
 Google, Discord, X, GitHub.
 
-Up to about 5 people on stage (they form a full mesh); camera works between
-people on stage only.
+Up to about 5 people on stage (they form a full mesh). Speakers' cameras are
+seen on stage only; the **host's camera** goes to every listener too, portrait
+and full screen like a live-streaming app (the host can switch it to a stage
+tile; clear view shows only the video). The host can flip front/back or pick a
+camera. Video adds upload for the host: about 400 kbps per listener, at most
+~4 Mbps in total for 10–33 listeners (see DESIGN.md, "Video broadcast").
 
 ## Develop
 
@@ -138,7 +142,7 @@ people on stage only.
 npm install
 npm run dev        # http://localhost:5173/
 npm test           # unit tests (vitest)
-npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), short and old links and the room info before joining, clear view (button, tap vs scroll, unread badge), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), short and old links and the room info before joining, clear view (button, tap vs scroll, unread badge), video broadcast (host video to listeners, full screen vs tiles, camera switch), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
 node scripts/render-icons.mjs  # re-render favicon/app icons from src/logo.ts
 ```
