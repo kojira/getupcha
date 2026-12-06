@@ -171,13 +171,6 @@ button:disabled::after { opacity: 0; }
 button.chip { min-height: var(--touch); padding: 0 var(--sp-2); border: 0; border-radius: var(--shape-full); color: var(--md-on-surface-variant); }
 button.chip.count span { min-width: 1ch; text-align: left; }
 .chip.assist { min-height: 20px; padding: 0 var(--sp-2); border-radius: var(--shape-sm); font-size: 0.6875rem; background: var(--md-surface-container-highest); border: 0; color: var(--md-on-surface); }
-.verified {
-  display: inline-flex; align-items: center; gap: 2px; padding: 0 var(--sp-2) 0 2px; min-height: 20px; border-radius: var(--shape-full);
-  background: var(--md-success-container); color: var(--md-success); font-size: 0.6875rem; font-weight: 600; max-width: 12em; vertical-align: middle;
-}
-.verified .icon { width: 16px; height: 16px; }
-.verified .handle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.verified .handle:empty { display: none; }
 
 /* notices (persistent warnings) and the snackbar */
 .notice {
@@ -302,7 +295,6 @@ details summary:hover { background: color-mix(in srgb, var(--md-primary) 8%, tra
 .tile .name { width: 100%; font-size: 0.9375rem; line-height: 1.25rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .meta { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: var(--sp-1); max-width: 100%; min-width: 0; }
 .tile .sub { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-1); align-items: center; max-width: 100%; min-width: 0; }
-.tile .sub .verified { max-width: 100%; min-width: 0; }
 .tile .sub:empty { display: none; }
 .tile .state { font-size: 0.75rem; line-height: 1rem; color: var(--md-on-surface-variant); max-width: 100%; }
 .tile .state:empty { display: none; }

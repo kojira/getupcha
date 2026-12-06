@@ -1115,7 +1115,7 @@ interface TileParts {
   video: HTMLVideoElement;
   audio: HTMLAudioElement | null;
   nameEl: HTMLElement;
-  /** role chips and the verified chip, under the name */
+  /** role chips, under the name */
   subEl: HTMLElement;
   stateEl: HTMLElement;
   micBadge: HTMLElement;
@@ -1168,25 +1168,27 @@ function setTileVideo(p: TileParts, on: boolean) {
   if (!on) p.root.classList.remove('fullscreen');
 }
 
-/** Name on one line; role chips ("You", "Host", …) and ✓ + handle on the line below. */
+/** Name on one line; role chips ("You", "Host", …) on the line below. */
 function setTileName(p: TileParts, name: string, chips: string[], profile?: Profile) {
   p.nameEl.textContent = name;
   p.nameEl.title = name;
+  delete p.nameEl.dataset.verified;
   p.subEl.replaceChildren(...chips.map((c) => el('span', { className: 'chip assist', textContent: c })));
-  if (profile?.verified) p.subEl.append(verifiedBadge(profile));
+  if (profile?.verified) markVerified(p.nameEl, profile);
   const iconUrl = profile?.verified ? profile.iconUrl : undefined;
   const current = p.avatar.querySelector('img')?.getAttribute('src') ?? undefined;
   if (iconUrl && iconUrl !== current) p.avatar.replaceChildren(avatarImg(iconUrl));
   else if (!iconUrl) p.avatar.textContent = (Array.from(name)[0] ?? '?').toUpperCase();
 }
 
-/** ✓ (check_circle) + handle for a profile whose proof we checked ourselves. */
-function verifiedBadge(p: Profile): HTMLElement {
-  const b = el('span', { className: 'verified' }, icon('check_circle'), el('span', { className: 'handle', textContent: p.handle ?? '' }));
-  b.title = t.verifiedTitle(p.source === 'bluesky' ? 'Bluesky' : 'Nostr', p.handle ?? '');
-  b.setAttribute('aria-label', b.title);
-  b.dataset.source = p.source ?? '';
-  return b;
+/**
+ * Marks a name whose account proof we checked ourselves. Nothing extra is
+ * shown (anyone can make an account in seconds, so a ✓ or an npub would tell
+ * nothing); the account (full npub or Bluesky handle) is only in the tooltip.
+ */
+function markVerified(e: HTMLElement, p: Profile) {
+  e.dataset.verified = p.source ?? '';
+  e.title = t.verifiedTitle(p.source === 'bluesky' ? 'Bluesky' : 'Nostr', p.handle ?? '');
 }
 
 /**
@@ -1862,7 +1864,7 @@ function showCall(s: CallSetup) {
       };
       dismiss.onclick = () => call.dismissHand(h.pubkey);
       const handName = el('span', { className: 'hand-name' }, icon('back_hand'), el('span', { className: 'ellipsis', textContent: h.profile.name }));
-      if (h.profile.verified) handName.append(verifiedBadge(h.profile));
+      if (h.profile.verified) markVerified(handName, h.profile);
       const li = el('li', {}, handName, el('span', { className: 'hand-actions' }, dismiss, approve));
       li.dataset.pubkey = h.pubkey;
       handsList.append(li);
@@ -1896,11 +1898,13 @@ function showCall(s: CallSetup) {
 
   function renderChatName(who: HTMLElement, name: string, role: Role, verified?: Profile) {
     who.replaceChildren(name);
-    if (verified) who.append(verifiedBadge(verified));
+    delete who.dataset.verified;
+    who.removeAttribute('title');
+    if (verified) markVerified(who, verified);
     if (role !== 'listener') who.append(el('span', { className: 'chip assist', textContent: roleLabel(role) }));
   }
 
-  /** A proof checked after the lines were shown: add ✓ (and the account name) to that person's chat lines. */
+  /** A proof checked after the lines were shown: mark them verified (and use the account name) to that person's chat lines. */
   function onVerified(pubkey: string, profile: Profile) {
     for (const li of chatLog.querySelectorAll<HTMLLIElement>('li[data-from]')) {
       if (li.dataset.from !== pubkey || li.classList.contains('mine')) continue;

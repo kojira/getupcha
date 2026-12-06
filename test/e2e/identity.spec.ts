@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { npubEncode } from 'nostr-tools/nip19';
 import { startTestRelay, type TestRelay } from './relay';
@@ -60,7 +60,7 @@ async function fakeNip07(ctx: BrowserContext, skHex: string) {
   }, getPublicKey(Uint8Array.from(Buffer.from(skHex, 'hex'))));
 }
 
-test('Nostr (NIP-07): others see ✓, the npub and the kind 0 name/icon from the room relay', async ({ browser }) => {
+test('Nostr (NIP-07): others see the kind 0 name/icon (account in the tooltip) from the room relay', async ({ browser }) => {
   const accountSk = generateSecretKey();
   const accountPk = getPublicKey(accountSk);
   // The account's kind 0 lives on the (local) room relay only.
@@ -95,14 +95,20 @@ test('Nostr (NIP-07): others see ✓, the npub and the kind 0 name/icon from the
   await bob.click('#go');
   await expect.poll(() => links(bob), { timeout: 30_000 }).toEqual({ Host: 'feed:connected' });
 
-  // Alice chats: the host and Bob see ✓ + short npub and the kind 0 display name.
+  // Alice chats: the host and Bob see the kind 0 display name.
   await expect.poll(() => links(alice), { timeout: 30_000 }).toEqual({ Host: 'feed:connected' });
   await sendChat(alice, 'hi from alice');
-  const shortNpub = npubEncode(accountPk).slice(0, 10);
+  const fullNpub = npubEncode(accountPk);
+  // Verified names carry the account only in the tooltip: no ✓, no npub text.
+  const checked = async (loc: Locator, timeout = 15_000) => {
+    await expect(loc).toHaveAttribute('data-verified', 'nostr', { timeout });
+    await expect(loc).toHaveAttribute('title', new RegExp(fullNpub));
+    await expect(loc).not.toContainText('npub');
+    await expect(loc.locator('[data-icon="check_circle"]')).toHaveCount(0);
+  };
   for (const p of [host, bob]) {
     const line = p.locator('#chat-log li', { hasText: 'hi from alice' });
-    await expect(line.locator('.verified [data-icon="check_circle"]')).toHaveCount(1, { timeout: 15_000 });
-    await expect(line.locator('.verified')).toContainText(shortNpub);
+    await checked(line.locator('[data-verified]'));
     await expect(line.locator('.chat-name')).toContainText('Alice N');
   }
   // The host's peer list has the verified profile (named-host room: the host only).
@@ -110,29 +116,29 @@ test('Nostr (NIP-07): others see ✓, the npub and the kind 0 name/icon from the
     .poll(() => host.evaluate((pk) => (window as any).__nostrCall.peerViews().find((p: any) => p.profile.verified)?.profile, accountPk), { timeout: 15_000 })
     .toMatchObject({ name: 'Alice N', verified: true, source: 'nostr', iconUrl: 'https://img.example/alice.png' });
 
-  // Raise hand: the host's hands list shows ✓; after approve, the stage tile shows ✓ and the icon with no-referrer.
+  // Raise hand: the host's hands list marks it verified; after approve, the stage tile too, with the icon with no-referrer.
   await alice.click('#hand');
   const hand = host.locator('#hands li', { hasText: 'Alice N' });
-  await expect(hand.locator('.verified')).toContainText(shortNpub, { timeout: 15_000 });
+  await checked(hand.locator('[data-verified]'));
   await approveHand(host, hand);
   await alice.click('#start-speaking');
   const alicePk = await alice.evaluate(() => (window as any).__nostrCall.pubkey);
   const tile = host.locator(`.tile[data-pubkey="${alicePk}"]`);
-  await expect(tile.locator('.verified')).toContainText(shortNpub, { timeout: 20_000 });
+  await checked(tile.locator('[data-verified]'), 20_000);
   const img = tile.locator('img.avatar-img');
   await expect(img).toHaveAttribute('src', 'https://img.example/alice.png');
   await expect(img).toHaveAttribute('referrerpolicy', 'no-referrer');
-  // Alice's own tile shows her account icon and ✓ too (her own proof, checked locally).
+  // Alice's own tile shows her account icon and is marked too (her own proof, checked locally).
   const own = alice.locator('#local-tile');
   await expect(own.locator('img.avatar-img')).toHaveAttribute('src', 'https://img.example/alice.png', { timeout: 15_000 });
-  await expect(own.locator('.verified')).toContainText(shortNpub);
-  // Bob (listener) sees Alice on stage with ✓ too (speakers' hellos are public).
-  await expect(bob.locator(`.tile[data-pubkey="${alicePk}"] .verified`)).toContainText(shortNpub, { timeout: 20_000 });
+  await checked(own.locator('[data-verified]'));
+  // Bob (listener) sees Alice on stage marked verified too (speakers' hellos are public).
+  await checked(bob.locator(`.tile[data-pubkey="${alicePk}"] [data-verified]`), 20_000);
 
-  // A guest has no ✓, and a self-asserted `verified` in a profile is ignored.
+  // A guest is not marked, and a self-asserted `verified` in a profile is ignored.
   await sendChat(bob, 'guest here');
   await expect(host.locator('#chat-log li', { hasText: 'guest here' })).toHaveCount(1, { timeout: 15_000 });
-  await expect(host.locator('#chat-log li', { hasText: 'guest here' }).locator('.verified')).toHaveCount(0);
+  await expect(host.locator('#chat-log li', { hasText: 'guest here' }).locator('[data-verified]')).toHaveCount(0);
 
   // Log out: the next room is joined as a guest.
   await alice.click('#leave');
@@ -143,7 +149,7 @@ test('Nostr (NIP-07): others see ✓, the npub and the kind 0 name/icon from the
   await expect(alice.locator('#join-guest')).toBeChecked();
 });
 
-test('Nostr: no kind 0 on the room relays → ✓ with the short npub and the typed name', async ({ browser }) => {
+test('Nostr: no kind 0 on the room relays → verified, with the typed name', async ({ browser }) => {
   const accountSk = generateSecretKey();
   const hostCtx = await newContext(browser, 'Hal');
   const host = await openPage(hostCtx, 'Hal');
@@ -158,7 +164,7 @@ test('Nostr: no kind 0 on the room relays → ✓ with the short npub and the ty
   await expect.poll(() => links(p), { timeout: 30_000 }).toEqual({ Hal: 'feed:connected' });
   await sendChat(p, 'no profile');
   const line = host.locator('#chat-log li', { hasText: 'no profile' });
-  await expect(line.locator('.verified')).toContainText(npubEncode(getPublicKey(accountSk)).slice(0, 10), { timeout: 15_000 });
+  await expect(line.locator('[data-verified]')).toHaveAttribute('title', new RegExp(npubEncode(getPublicKey(accountSk))), { timeout: 15_000 });
   await expect(line.locator('.chat-name')).toContainText('Typed Name');
 });
 
@@ -182,14 +188,14 @@ test('anonymous room: the account is revealed only with the first chat', async (
   const known = () => host.evaluate(() => (window as any).__nostrCall.peerViews().filter((x: any) => x.named || x.profile.verified).length);
   expect(await known()).toBe(0);
   await expect(host.locator('body')).not.toContainText('Quiet');
-  await expect(host.locator('.verified')).toHaveCount(0);
-  // First chat: name and ✓ arrive together.
+  await expect(host.locator('[data-verified]')).toHaveCount(0);
+  // First chat: name and account arrive together.
   await sendChat(p, 'now you know me');
-  await expect(host.locator('#chat-log li', { hasText: 'now you know me' }).locator('.verified')).toHaveCount(1, { timeout: 15_000 });
+  await expect(host.locator('#chat-log li', { hasText: 'now you know me' }).locator('[data-verified]')).toHaveCount(1, { timeout: 15_000 });
   await expect.poll(known, { timeout: 15_000 }).toBe(1);
 });
 
-test('Bluesky (stubbed OAuth, mocked plc/PDS/AppView): others see ✓ + handle, the record is blinded and deleted on leave', async ({ browser }) => {
+test('Bluesky (stubbed OAuth, mocked plc/PDS/AppView): others see the account name (handle in the tooltip), the record is blinded and deleted on leave', async ({ browser }) => {
   const did = 'did:plc:abcdefghijklmnopqrstuvwx';
   const pds = 'https://pds.example';
   /** The fake repo: what the stubbed account writes and the mocked PDS serves. */
@@ -266,14 +272,14 @@ test('Bluesky (stubbed OAuth, mocked plc/PDS/AppView): others see ✓ + handle, 
   expect(rec.value).toMatchObject({ $type: 'io.github.kojira.getupcha.binding', key: expect.stringMatching(/^[0-9a-f]{64}$/), room: expect.stringMatching(/^[0-9a-f]{64}$/) });
   expect(rkey).toBe(rec.value.key.slice(0, 16));
 
-  // The chat line came before the record existed; a later message (hello) carries the proof. Chat again to see ✓ on a line.
+  // The chat line came before the record existed; a later message (hello) carries the proof. Chat again to see it marked.
   await expect(alice.locator('#identity-line')).toHaveAttribute('data-state', 'attached', { timeout: 10_000 });
   await sendChat(alice, 'sky again');
   const line = host.locator('#chat-log li', { hasText: 'sky again' });
-  await expect(line.locator('.verified')).toContainText('alice.test', { timeout: 15_000 });
+  await expect(line.locator('[data-verified="bluesky"]')).toHaveAttribute('title', /alice\.test/, { timeout: 15_000 });
   await expect(line.locator('.chat-name')).toContainText('Alice Sky');
-  // The earlier line got ✓ as well once the proof was checked.
-  await expect(host.locator('#chat-log li', { hasText: 'sky hello' }).locator('.verified')).toContainText('alice.test');
+  // The earlier line got marked as well once the proof was checked.
+  await expect(host.locator('#chat-log li', { hasText: 'sky hello' }).locator('[data-verified="bluesky"]')).toHaveAttribute('title', /alice\.test/);
   expect(fetchLog.some((u) => u.startsWith('https://plc.directory/'))).toBe(true);
   expect(fetchLog.some((u) => u.startsWith(pds))).toBe(true);
   expect(fetchLog.some((u) => u.startsWith('https://public.api.bsky.app/'))).toBe(true);

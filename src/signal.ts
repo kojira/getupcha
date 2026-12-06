@@ -15,7 +15,7 @@ export interface Profile {
   /** where the name/icon came from, e.g. "nostr", "bluesky"; absent = typed in */
   source?: string;
   verified?: boolean;
-  /** verified account handle shown next to ✓ (short npub or Bluesky handle) */
+  /** verified account (npub or Bluesky handle), shown in the name's tooltip */
   handle?: string;
 }
 

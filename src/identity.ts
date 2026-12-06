@@ -55,7 +55,7 @@ export interface VerifiedIdentity {
   source: IdentitySource;
   /** account pubkey (hex) or DID */
   subject: string;
-  /** shown next to ✓: short npub, or the Bluesky handle */
+  /** the account, shown only in the name's tooltip: the full npub, or the Bluesky handle */
   handle: string;
   /** display name from the account (kind 0 / Bluesky profile), if any */
   name?: string;
@@ -228,8 +228,8 @@ export async function verifyNostrIdentity(
   } catch {
     meta = null;
   }
-  // No kind 0 on the room relays: ✓ with the short npub, and the name the user typed.
-  return { source: 'nostr', subject: p.subject, handle: shortNpub(p.subject), expiresAt: p.expiresAt, ...(meta ?? {}) };
+  // No kind 0 on the room relays: still verified, shown with the name the user typed.
+  return { source: 'nostr', subject: p.subject, handle: npubEncode(p.subject), expiresAt: p.expiresAt, ...(meta ?? {}) };
 }
 
 // --- Bluesky -------------------------------------------------------------------

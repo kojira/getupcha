@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import type { Event } from 'nostr-tools/core';
+import { npubEncode } from 'nostr-tools/nip19';
 import {
   BINDING_TTL_SEC,
   BLUESKY_BINDING_COLLECTION,
@@ -113,10 +114,10 @@ describe('Nostr binding (NIP-07 / NIP-46 signed, not published)', () => {
     const queryMetadata = vi.fn(async () => kind0 as Event);
     const v = await verifyNostrIdentity(p, K, await roomTagHash(roomKey), { queryMetadata }, NOW);
     expect(queryMetadata).toHaveBeenCalledWith(accountPk);
-    expect(v).toMatchObject({ source: 'nostr', subject: accountPk, name: 'Alice', iconUrl: 'https://img.example/a.png', handle: shortNpub(accountPk) });
+    expect(v).toMatchObject({ source: 'nostr', subject: accountPk, name: 'Alice', iconUrl: 'https://img.example/a.png', handle: npubEncode(accountPk) });
 
     const none = await verifyNostrIdentity(p, K, await roomTagHash(roomKey), { queryMetadata: async () => null }, NOW);
-    expect(none).toMatchObject({ handle: shortNpub(accountPk) });
+    expect(none).toMatchObject({ handle: npubEncode(accountPk) });
     expect(none!.name).toBeUndefined();
     expect(shortNpub(accountPk)).toMatch(/^npub1[a-z0-9]{5}…[a-z0-9]{4}$/);
 

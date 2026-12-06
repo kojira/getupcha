@@ -215,7 +215,7 @@ export interface CallEvents {
   onFeedStats?(s: FeedStats): void;
   /** `named-everyone` rooms: a listener joined (from the host's participant list) */
   onJoined?(name: string): void;
-  /** we checked someone's identity proof: show ✓ + handle (and the account name/icon) */
+  /** we checked someone's identity proof: show the account name/icon (handle in the tooltip) */
   onVerified?(pubkey: string, profile: Profile): void;
   /** anonymous room: we chatted or raised a hand for the first time, so our identity may go out now */
   onRevealed?(): void;

@@ -9,7 +9,7 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
   Settings; NIP-42 AUTH is answered with the throwaway call key). Media
   goes directly between browsers over WebRTC (DTLS-SRTP).
 - No account needed (guest is the default). You can optionally log in with
-  **Nostr** or **Bluesky** to show a verified ✓ — see below. Each call uses throwaway keys. The room secret lives only in the
+  **Nostr** or **Bluesky** to show your account's name and picture — see below. Each call uses throwaway keys. The room secret lives only in the
   link's `#fragment`, which browsers never send to a server.
 - No TURN, no SFU, no media servers — ever. If two people cannot reach each
   other directly, the app says so.
@@ -103,14 +103,15 @@ the room says so after about 20 s with **Back to top** and **Keep waiting**.
 **Log in (optional)**
 
 On the start screen, open **Log in with Nostr / Log in with Bluesky** under
-"Join as". Logging in only adds a ✓ next to your name that others check
-themselves; **Guest (name only)** stays the default and anonymous listening
+"Join as". Logging in shows your account's name and picture, after the others
+check the account themselves (the account itself is in the name's tooltip; no
+✓ is shown, since anyone can make an account in seconds); **Guest (name only)** stays the default and anonymous listening
 always works. In an anonymous room your account is shown only when you chat
 or raise your hand, like your name.
 
 - **Nostr, browser extension (NIP-07)**: with nos2x, Alby, etc. installed,
   press **Use browser extension**. Your extension signs a short binding (never
-  published). Others see ✓ + your short npub and the name/picture from your
+  published). Others see the name/picture from your
   kind 0 profile on the room relays (if there is none, your typed name).
 - **Nostr, remote signer (NIP-46)**: paste a `bunker://…` URI and press
   **Connect bunker**, or press **Connect a signer app (QR)** and scan the
@@ -119,8 +120,7 @@ or raise your hand, like your name.
 - **Bluesky**: type your handle and press **Log in with Bluesky**; approve on
   the Bluesky page; you come back to the same room link. A short,
   non-identifying record is written to your repo while you are in the room
-  and deleted when you leave. Others see ✓ + your handle, display name and
-  avatar.
+  and deleted when you leave. Others see your display name and avatar.
 - **Log out / Disconnect** forgets the account on this device; the next room
   is joined as a guest.
 
