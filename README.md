@@ -76,6 +76,14 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
    "You're on stage". After about 20 s without a connection it says "Having
    trouble connecting" with **Retry**. **Back to listening** leaves the stage.
 
+**Clear view**
+
+Press the **eye** button in the bottom bar (or **h** on a keyboard), or tap
+an empty part of the chat, to hide the chat and the overlay and see the
+background clearly. Tap anywhere in the empty middle (or press the button
+again) to bring the chat back. Messages that arrive while the chat is hidden
+show as a count on the button. This only changes your own screen.
+
 **Theme**
 
 Light and dark; it follows your system by default. The theme icon in the top
@@ -125,7 +133,7 @@ people on stage only.
 npm install
 npm run dev        # http://localhost:5173/getupcha/
 npm test           # unit tests (vitest)
-npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), clear view (button, tap vs scroll, unread badge), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
 node scripts/render-icons.mjs  # re-render favicon/app icons from src/logo.ts
 ```

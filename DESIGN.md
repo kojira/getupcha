@@ -549,7 +549,8 @@ link that is not up (and at once on `connectionState === 'failed'`):
   the reader is within 80 px of the bottom; scrolled further up, the position
   is kept and a 「新しいメッセージ ↓」 / "New messages ↓" pill appears (tap =
   scroll down); back at the bottom, auto-scroll resumes. Our own message
-  always scrolls to it. No chat sheet, overlay or unread badge. The room's
+  always scrolls to it. No chat sheet or overlay; the only unread badge is on the
+  eye button in clear view (see "Clear view"). The room's
   height follows `visualViewport` (iOS keyboard), so the input stays visible.
   Long texts (share hint, mode sentence, IP note, chat note, logged-in line,
   audience, upload, relays) live in the **Info** bottom sheet; raised hands
@@ -570,6 +571,34 @@ link that is not up (and at once on `connectionState === 'failed'`):
   `outbound-rtp` audio bytes; loss = worst `remote-inbound-rtp.fractionLost`;
   bandwidth = lowest nominated `candidate-pair.availableOutgoingBitrate`. A
   banner warns when loss > 5 % or a link's estimate is below one feed (40 kbps).
+
+## Clear view (v9)
+
+Each viewer can hide the comment layer to see the room background clearly.
+It is **local only**: nothing is sent, and the host, speakers and listeners
+each choose for themselves.
+
+- **Entering and leaving it:** the eye button, the first button in the bottom
+  bar (`#clear-view`, visibility_off / visibility, 「背景をはっきり見る」 /
+  「コメントを表示」, `aria-pressed`). The **h** key also toggles it when focus
+  is not in a field and no sheet or dialog is open. A **short tap** on an empty
+  part of the chat section toggles it too: less than 10 px of movement, under
+  300 ms, the log did not scroll, no text is selected, and the tap is not on a
+  message, the input, a button or a tile. In clear view, the same kind of tap
+  anywhere in the empty middle brings the chat back. Scrolling the chat never
+  toggles it.
+- **While it is on:** the whole chat section (log, input, pill) fades out in
+  0.2 s (no fade with `prefers-reduced-motion`). The section keeps its space, so
+  the stage does not jump, and it is `inert`. If focus was in the chat, it moves
+  to the eye button. The scrim opacity goes to 0. A solo avatar shrinks a
+  little. The bottom bar loses its surface and is 60% opaque until it is hovered
+  or focused. The top bar gets a soft fade in the surface colour so it stays
+  legible. A 「タップでコメントを表示」 chip shows for about 2 s. Incoming chat
+  lines (not our own) count in a badge on the eye button; it never leaves clear
+  view by itself. When the chat comes back, it scrolls to the bottom if the
+  reader was there.
+- It works without a background image too (it just hides the chat). Leaving the
+  room resets it.
 
 ## Chat
 
