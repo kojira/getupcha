@@ -34,12 +34,14 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
      chat shows "X joined".
    - **Anonymous until posting**: nobody's name is sent until they chat or
      raise a hand; you see "N anonymous listeners".
-   The mode is in the invite link (`….m=n-h` / `m=n-e` / `m=a`), so listeners
-   see it before joining. In every mode the host can see listeners' IP
+   Listeners see the mode (and the room name) on the join screen before
+   joining: it reads them from your signed hello on the room relays. In every mode the host can see listeners' IP
    addresses (audio goes directly). The modes are enforced by the app, not by
    cryptography against a malicious host: a host cannot see names that were
    never sent, but it can log IP addresses.
-2. Press the **share** icon in the top bar and send the invite link.
+2. Press the **share** icon in the top bar and send the invite link — a
+   short one, `https://getupchat.app/#<secret>.<host-key fingerprint>`
+   (old, longer links keep working).
    Optionally pick a **room background**: **Set background** on the create
    screen, or the **image** button in your controls during the broadcast —
    both open the same sheet. After choosing a picture you **crop** it first
@@ -64,7 +66,10 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
 
 **Listener**
 
-1. Open the link, type your name, press **Join and listen**. No microphone is
+1. Open the link: the page shows the room name, the mode and the host (or
+   "ended or not started yet" if the host is not there), read from the room
+   relays without sending anything — the relays do see your IP. Type your
+   name, press **Join and listen**. No microphone is
    needed. If you hear nothing, press **Tap to listen**.
 2. The latest chat lines float above the bottom bar; the **chat** icon (with
    an unread count) opens the chat (only messages sent after you joined;
@@ -133,7 +138,7 @@ people on stage only.
 npm install
 npm run dev        # http://localhost:5173/
 npm test           # unit tests (vitest)
-npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), clear view (button, tap vs scroll, unread badge), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), short and old links and the room info before joining, clear view (button, tap vs scroll, unread badge), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
 node scripts/render-icons.mjs  # re-render favicon/app icons from src/logo.ts
 ```

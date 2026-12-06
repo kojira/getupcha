@@ -15,19 +15,81 @@ sends it straight to each listener. See "Next" for what is still open.
 
 ## Room
 
-- "New call" makes a random 32-byte **room secret** and a per-call host
-  keypair, and puts both in the URL fragment:
-  `https://…/getupcha/#<base64url secret>.<host pubkey hex>`. Browsers never
-  send the fragment to a server. The link is the invitation; anyone who has it
-  can join. The creator is the **host**; the host's pubkey is pinned by the
-  link, so nobody else can claim the host role. (The host's per-call secret key
-  is kept in `sessionStorage` so a reload of the host tab stays host.)
-- From the secret (HKDF-SHA256, salt `nostr-call/v1`, kept from the first project name):
-  - `info="tag"` → 16 bytes, hex → **room tag**. Signalling events carry
-    `["t", roomTag]` and we subscribe with `#t`. Relays only learn a random
-    looking string, not the secret.
-  - `info="enc"` → 32 bytes → **room key**, used directly as a NIP-44 v2
-    conversation key. All signalling content is NIP-44 encrypted with it.
+The app is served at **https://getupchat.app/** (root path; GitHub Pages
+custom domain, `public/CNAME`, Vite `base: '/'`). The old
+`https://kojira.github.io/getupcha/…` URLs redirect there (GitHub does it;
+the browser keeps the `#fragment` across the redirect, so old invite links
+still open the room).
+
+### Short links (v2, the default)
+
+- "Start a room" makes a random **16-byte room secret** and a per-call host
+  keypair. The link is
+  `https://getupchat.app/#<secret>.<fp>` — 22 + 1 + 12 characters:
+  - `secret`: the 16 bytes, base64url (22 chars);
+  - `fp`: the **host-key fingerprint**, the first 9 bytes (72 bits) of
+    SHA-256 of the host's 32-byte pubkey, base64url (12 chars)
+    (`hostFingerprint` in `src/room.ts`).
+  No host pubkey, mode or room name is in the link. Browsers never send the
+  fragment to a server. The link is the invitation; anyone who has it can join.
+- From the secret (HKDF-SHA256, salt **`getupcha/v2`**):
+  `info="tag"` → 16 bytes, hex → **room tag**; `info="enc"` → 32 bytes →
+  **room key** (as below). The salt differs from v1's, so a v1 and a v2 room
+  never share a tag or a key.
+- **Host identity.** Participants learn the host pubkey from the host's
+  signed hello: the first hello with `role: host` whose signer's fingerprint
+  equals `fp` is **pinned** (`HostPin`). Hellos claiming the host role from
+  any other key are ignored, and once pinned nothing changes it. From then on
+  the trust model is as before: approvals, revokes, the roster, the mode, the
+  room name and the background are believed only from the pinned key.
+  Impersonating the host needs a key whose SHA-256 starts with the same 72
+  bits — a **second preimage on 72 bits** (~2^72 work per room, while the
+  room lives), which is ample for short-lived rooms whose link is shared
+  privately anyway. (Anyone with the link can already listen and chat.)
+- **Mode and name** come from the host's signed hello only (it is
+  authoritative for v2 links; there is no link value to compare against).
+  Until a listener has seen it, the client treats the room as `anonymous`
+  (sends no name), so nothing leaks if someone joins before the host's hello.
+- The host's tab keeps `{ secret key, mode, room name }` in
+  `sessionStorage` under the fingerprint, so a reload stays host with the
+  same settings.
+
+### Old links (v1, still accepted)
+
+- `#<base64url 32-byte secret>.<host pubkey hex>[.m=<mode>][.n=<name>]`.
+  HKDF salt `nostr-call/v1` (kept from the first project name). The host's
+  pubkey is pinned by the link; the mode/name rules below (stricter mode
+  wins, the hello wins on the name) still apply to v1 links. No new v1 links
+  are made.
+
+### Room tag and key (both versions)
+
+- `info="tag"` → 16 bytes, hex → **room tag**. Signalling events carry
+  `["t", roomTag]` and we subscribe with `#t`. Relays only learn a random
+  looking string, not the secret.
+- `info="enc"` → 32 bytes → **room key**, used directly as a NIP-44 v2
+  conversation key. All signalling content is NIP-44 encrypted with it.
+
+### Room info before joining (the join screen)
+
+- Opening a link subscribes **read-only** to the room tag on the room relays
+  (`RoomPeek` in `src/peek.ts`): it publishes nothing (no hello, no other
+  room message). NIP-42 AUTH, where a relay demands it, is answered with a
+  throwaway key used for nothing else.
+- It decrypts hellos with the room key, takes the signed host hello whose
+  pubkey matches `fp` (v2) or equals the link's pubkey (v1), and shows the
+  room name, the mode badge and sentence, and the host's typed name (what
+  that hello already carries for everyone with the link). No background
+  thumbnail (the image comes over WebRTC only after joining).
+- "Connecting…" until it arrives; after `hostGoneMs` (20 s; test override
+  `nostr-call:timeouts`) with no host hello, the join screen shows "This
+  broadcast has ended or hasn't started yet" with **Keep waiting** and **Back
+  to top**. **Join** is still possible.
+- Joining closes the subscription and hands its result (host pubkey, mode,
+  name) to the room, so a listener can talk to the host at once.
+- Privacy: opening a link now contacts the **room relays** (only those) before
+  you press Join, so they see your IP address and the room tag. The Info sheet
+  on the join screen says so.
 
 ## Room visibility mode (v2.1)
 
@@ -40,12 +102,14 @@ no UI to change it during a broadcast):
 | Named, everyone | `.m=n-e` | as above, and the host relays a compact list `people: [[id16, name], …]` in its hello; everyone sees who listens and chat shows "X joined" |
 | Anonymous until posting | `.m=a` | a listener sends **no** name on join; its name first goes out with a chat message (to everyone with the link, like any chat) or a raised hand (to the host only) |
 
-- The mode is in the invite link: `#<secret>.<host pubkey>.m=<a|n-h|n-e>`,
-  so the start screen shows it **before joining**. Old links without `.m=`
-  are Named/host only (closest to v2). An unknown code reads as anonymous.
-- The host re-asserts the mode in its signed hello (`mode`). If link and
-  hello ever disagree, the client uses the **stricter** one
-  (anonymous > named-host > named-everyone) and shows that one.
+- The host announces the mode in its signed hello (`mode`); the join screen
+  reads it before joining (see "Room info before joining"). Short (v2) links
+  carry no mode: the hello is authoritative.
+- Old (v1) links carry it too: `#<secret>.<host pubkey>.m=<a|n-h|n-e>` (the
+  table's "link" column). Old links without `.m=` are Named/host only. An
+  unknown code reads as anonymous. If a v1 link and the hello ever disagree,
+  the client uses the **stricter** one (anonymous > named-host >
+  named-everyone) and shows that one.
 - The join screen and the room show a badge plus a sentence ("In this room,
   the host can see your name." / "…everyone in the room…" / "Nobody sees your
   name until you chat or raise your hand.") and, in every mode, "The host can
@@ -70,14 +134,13 @@ no UI to change it during a broadcast):
 ## Room name (v2.3)
 
 Optional, set by the host on the create screen (at most 60 code points, one
-line, control characters dropped; `cleanRoomName`). It is not secret but lives
-in the fragment with the rest of the link, compactly as base64url UTF-8:
-`#<secret>.<host pubkey>.m=<mode>.n=<base64url name>`. The join screen shows it
-before joining; in the room it is the heading and `document.title`. Rendered
-with `textContent` only. The host re-asserts it in its signed hello
-(`roomName`, `''` = none); after joining, the **host's hello wins** over the
-link (someone could have edited the link). Old links, links without `.n=` and
-names that do not decode show the default title.
+line, control characters dropped; `cleanRoomName`). The host sends it in its
+signed hello (`roomName`, `''` = none); the join screen shows it before
+joining (read from that hello); in the room it is the heading and
+`document.title`. Rendered with `textContent` only. Short (v2) links do not
+carry it. Old (v1) links may (`….n=<base64url UTF-8>`); the **host's hello
+wins** over such a link (someone could have edited it). Links without a
+name and names that do not decode show the default title.
 
 ## Room background (v5, fit and scrim v7, crop and tile size v8)
 
@@ -658,7 +721,9 @@ IP is visible to the host only. Speaking: also to the other speakers."
   nobody until they post in an anonymous room. Hands go to the host only.
 
 Relays see: the room tag, per-call pubkeys, timing, sizes and the client IP.
-They do not see names, SDP or ICE candidates.
+They do not see names, SDP or ICE candidates. Opening a room link already
+contacts the room relays (read-only, to show the room info), so they see the
+IP of everyone who opens it, even without joining.
 
 ## Not protected / limits
 
@@ -700,7 +765,9 @@ modes, speaker "connecting" feedback.
 
 ## Code layout
 
-- `src/room.ts` – secret, tag/key derivation, encrypt/decrypt.
+- `src/room.ts` – secret, tag/key derivation (v1/v2), links, the host-key
+  fingerprint and `HostPin`, encrypt/decrypt.
+- `src/peek.ts` – the join screen's read-only look at the room (`RoomPeek`).
 - `src/signal.ts` – message rules: offer role, replay window, dedupe.
 - `src/relays.ts` – tiny multi-relay client (publish all / subscribe all,
   rate-limit backoff, NIP-42 AUTH).
