@@ -67,7 +67,7 @@ export class RelayConn {
   private awaitingAuth: Event[] = [];
   private recentSent = new Map<string, Event>();
   /** one-shot queries (e.g. a kind 0 lookup) by subscription id */
-  private queries = new Map<string, { filter: Filter; onEvent: (ev: Event) => void; onDone: () => void; needsAuth: boolean }>();
+  private queries = new Map<string, { filter: Filter; onEvent: (ev: Event) => void; onDone: () => void; needsAuth: boolean; persistent: boolean }>();
 
   constructor(
     readonly url: string,
@@ -135,7 +135,7 @@ export class RelayConn {
       const q = this.queries.get(data[1]);
       if (q) q.onEvent(data[2]);
       else if (data[1] === SUB_ID) this.onEvent(data[2], this.url);
-    } else if (type === 'EOSE' && this.queries.has(data[1])) this.endQuery(data[1]);
+    } else if (type === 'EOSE' && this.queries.has(data[1]) && !this.queries.get(data[1])!.persistent) this.endQuery(data[1]);
     else if (type === 'AUTH' && typeof data[1] === 'string') this.answerAuth(data[1]);
     else if (type === 'OK') this.onOk(String(data[1] ?? ''), data[2] === true, String(data[3] ?? ''));
     else if (type === 'CLOSED') {
@@ -200,10 +200,11 @@ export class RelayConn {
 
   /**
    * One-shot REQ on this relay (answers AUTH like the main subscription);
-   * `onDone` runs on EOSE, CLOSED or `cancelQuery`.
+   * `onDone` runs on EOSE, CLOSED or `cancelQuery`. A `persistent` one stays
+   * open after EOSE (and is sent again after a reconnect) until cancelled.
    */
-  query(id: string, filter: Filter, onEvent: (ev: Event) => void, onDone: () => void) {
-    this.queries.set(id, { filter, onEvent, onDone, needsAuth: false });
+  query(id: string, filter: Filter, onEvent: (ev: Event) => void, onDone: () => void, persistent = false) {
+    this.queries.set(id, { filter, onEvent, onDone, needsAuth: false, persistent });
     this.raw(['REQ', id, filter]);
   }
 
@@ -309,6 +310,18 @@ export class RelayPool {
         );
       }
     });
+  }
+
+  /**
+   * A second, long-lived subscription on our relays only (e.g. zap receipts);
+   * stays open across reconnects. Returns the function that closes it.
+   */
+  subscribe(filter: Filter, onEvent: (ev: Event) => void): () => void {
+    const id = `s${++queryCounter}`;
+    for (const c of this.conns) c.query(id, filter, onEvent, () => {}, true);
+    return () => {
+      for (const c of this.conns) c.cancelQuery(id);
+    };
   }
 
   openCount(): number {

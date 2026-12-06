@@ -140,4 +140,20 @@ describe('one-shot query (kind 0 lookups on the room relays)', () => {
     sock.receive(['CLOSED', 'q2', 'error: nope']);
     expect(done).toBe(1);
   });
+
+  it('a persistent one (zap receipts) stays open after EOSE and is sent again after a reconnect', () => {
+    const { sock, conn } = setup();
+    const got: Event[] = [];
+    conn.query('s1', { kinds: [9735], '#p': ['cd'.repeat(32)] }, (ev) => got.push(ev), () => {}, true);
+    sock.receive(['EOSE', 's1']);
+    expect(sock.sent.some((m) => m[0] === 'CLOSE' && m[1] === 's1')).toBe(false);
+    const ev = finalizeEvent({ kind: 9735, created_at: 1, tags: [], content: '' }, generateSecretKey());
+    sock.receive(['EVENT', 's1', ev]);
+    expect(got).toHaveLength(1);
+    // The socket drops and comes back: the subscription is sent again on open.
+    sock.open();
+    expect(sock.sent.filter((m) => m[0] === 'REQ' && m[1] === 's1')).toHaveLength(2);
+    conn.cancelQuery('s1');
+    expect(sock.sent.at(-1)).toEqual(['CLOSE', 's1']);
+  });
 });

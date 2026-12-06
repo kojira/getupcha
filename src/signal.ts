@@ -2,6 +2,7 @@
 import { parseBgAnnounce, type BgAnnounce } from './background';
 import { parseIdentityProof, type IdentityProof } from './identity';
 import { cleanRoomName, isRoomMode, type RoomMode } from './room';
+import { parseTipClaim, parseTipTarget, type TipClaim, type TipTarget } from './tips';
 import { isHostVideo, type HostVideo } from './video';
 
 /**
@@ -44,7 +45,8 @@ export type SignalType =
   | 'raise'
   | 'lower'
   | 'approve'
-  | 'revoke';
+  | 'revoke'
+  | 'tip';
 
 /**
  * Which WebRTC link a pair uses:
@@ -118,6 +120,14 @@ export interface SignalMessage {
   bg?: BgAnnounce | null;
   /** host hello: its camera and layout (`off`, a stage `tiles`, or `full` screen); absent = off */
   video?: HostVideo;
+  /**
+   * host hello: where tips go (a Lightning address, the zap recipient and the
+   * LNURL server's zap key), null = the host does not accept tips. Only the
+   * pinned host's hello counts.
+   */
+  tipTo?: TipTarget | null;
+  /** tip: what the sender says it paid (a zap names its zap request; the receipt confirms it) */
+  tip?: TipClaim;
   /** sender clock, ms */
   ts: number;
 }
@@ -173,6 +183,7 @@ const TYPES: ReadonlySet<string> = new Set([
   'lower',
   'approve',
   'revoke',
+  'tip',
 ]);
 const HEX64 = /^[0-9a-f]{64}$/;
 export const MAX_SPEAKERS = 50;
@@ -205,8 +216,8 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
     const profile = sanitizeProfile(m.profile);
     if (!profile) return null;
     m.profile = profile;
-  } else if (m.type === 'chat') {
-    return null; // chat always says who wrote it
+  } else if (m.type === 'chat' || m.type === 'tip') {
+    return null; // chat and tips always say who sent them
   }
   if (m.identity !== undefined) {
     // A malformed or profile-less proof is dropped, not the whole message.
@@ -261,6 +272,17 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
     if (bg === undefined) delete m.bg;
     else m.bg = bg;
   }
+  if (m.type === 'tip') {
+    const tip = parseTipClaim(m.tip);
+    if (!tip) return null;
+    m.tip = tip;
+  } else delete m.tip;
+  if (m.tipTo !== undefined) {
+    // A malformed target is dropped, not the whole hello.
+    const tipTo = m.type === 'hello' ? (m.tipTo === null ? null : parseTipTarget(m.tipTo)) : null;
+    if (m.type !== 'hello' || (m.tipTo !== null && !tipTo)) delete m.tipTo;
+    else m.tipTo = tipTo;
+  }
   // An unknown video layout (a newer client?) is dropped, not the whole hello.
   if (m.video !== undefined && !(m.type === 'hello' && isHostVideo(m.video))) delete m.video;
   return m as SignalMessage;
@@ -307,7 +329,7 @@ export function parseSealed(json: string, type: SignalType): SealedContent | nul
  * - `clear`: in the room layer, readable by everyone with the link;
  * - `sealed`: inside `sealed`, readable by the recipient (the host) only;
  * - `none`: not sent.
- * Chat always names its author. The host and speakers are on stage, so their
+ * Chat and tips always name their author. The host and speakers are on stage, so their
  * names are public. A listener's hello/lower go to the host sealed, except in
  * an anonymous room before the listener has chatted or raised a hand
  * (`revealed`); a raised hand always tells the host who it is. Listener
@@ -316,7 +338,7 @@ export function parseSealed(json: string, type: SignalType): SealedContent | nul
 export type ProfilePlacement = 'clear' | 'sealed' | 'none';
 
 export function profilePlacement(mode: RoomMode, role: Role, type: SignalType, revealed: boolean): ProfilePlacement {
-  if (type === 'chat') return 'clear';
+  if (type === 'chat' || type === 'tip') return 'clear';
   if (role !== 'listener') return 'clear';
   if (type === 'raise') return 'sealed';
   if (type === 'hello' || type === 'lower') return mode === 'anonymous' && !revealed ? 'none' : 'sealed';
