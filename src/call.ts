@@ -20,6 +20,7 @@ import { IdentityVerifier, type IdentityProof, type VerifiedIdentity } from './i
 import { Mixer } from './mixer';
 import { feedVideoBitrate, feedVideoScale, type HostVideo } from './video';
 import { RelayPool, type RelayStatus } from './relays';
+import { ZAP_RECEIPT_KIND, sameTipTarget, validateZapReceipt, type TipClaim, type TipTarget, type ZapReceipt } from './tips';
 import { HostPin, SIGNAL_KIND, decryptSignal, encryptSignal, pairKey, stricterMode, type RoomKeys, type RoomLink, type RoomMode } from './room';
 import {
   EventDeduper,
@@ -135,6 +136,22 @@ export interface ChatMessage {
   mine: boolean;
 }
 
+/**
+ * A tip as the chat shows it: a zap once its receipt is on the room relays
+ * (`confirmed`), or the sender's own word for a plain LNURL-pay (`claimed`).
+ */
+export interface TipLine {
+  /** the zap request id (zaps) or the tip message's event id (plain) */
+  id: string;
+  from: string;
+  name: string;
+  verified?: { source: string; handle: string };
+  sats: number;
+  comment?: string;
+  status: 'confirmed' | 'claimed';
+  mine: boolean;
+}
+
 export interface Hand {
   pubkey: string;
   profile: Profile;
@@ -224,7 +241,16 @@ export interface CallEvents {
   onRevealed?(): void;
   /** the room background to show (verified against the host's announce), or null for none */
   onBackground?(bg: BgImage | null): void;
+  /** where tips go changed (our own as host, or the host's hello); null = no tips */
+  onTipTarget?(target: TipTarget | null): void;
+  /** a tip to show in the chat */
+  onTip?(tip: TipLine): void;
 }
+
+/** Zap announcements and receipts are matched for this long. */
+const TIP_MATCH_MS = 15 * 60_000;
+/** Zap receipts up to this old are fetched when the subscription starts (a receipt may beat our subscription). */
+const RECEIPT_LOOKBACK_SEC = 600;
 
 interface Peer {
   pubkey: string;
@@ -336,6 +362,15 @@ export class Call {
   private bgShown: string | null = null;
   private bgShownKey: string | null = null;
   private bgShownAnnounce: BgAnnounce | null = null;
+  /** host: where tips go (our own setting); others: what the host's hello says. null = no tips */
+  private tipTo: TipTarget | null = null;
+  /** zap announcements waiting for their receipt, by zap request id (first one wins) */
+  private zapsPending = new Map<string, { at: number; line: TipLine }>();
+  /** valid receipts not yet matched to an announcement, by zap request id */
+  private zapReceipts = new Map<string, { at: number; receipt: ZapReceipt }>();
+  /** zap request ids already shown */
+  private zapsShown = new Set<string>();
+  private receiptsSub: { key: string; close: () => void } | null = null;
 
   constructor(private opts: CallOptions, private events: CallEvents) {
     this.sk = opts.secretKey ?? generateSecretKey();
@@ -372,10 +407,7 @@ export class Call {
       roomKey: opts.keys.key,
       fetch: fetchFn,
       // Profiles come from the room relays only (no other relays, no indexers).
-      queryMetadata: async (pubkey) => {
-        const evs = await this.pool.query({ kinds: [0], authors: [pubkey], limit: 1 }, 4000);
-        return evs.filter((e) => e.pubkey === pubkey).sort((a, b) => b.created_at - a.created_at)[0] ?? null;
-      },
+      queryMetadata: (pubkey) => this.queryMetadata(pubkey),
     });
     this.helloTimer = setInterval(() => this.sendHello(), HELLO_INTERVAL_MS);
     this.sweepTimer = setInterval(() => this.sweep(), 5_000);
@@ -383,6 +415,12 @@ export class Call {
     this.connectTimer = setInterval(() => {
       for (const p of this.peers.values()) void this.checkConnect(p);
     }, CONNECT_CHECK_MS);
+  }
+
+  /** The newest kind 0 of `pubkey` from the room relays only (no other relays, no indexers). */
+  async queryMetadata(pubkey: string): Promise<Event | null> {
+    const evs = await this.pool.query({ kinds: [0], authors: [pubkey], limit: 1 }, 4000);
+    return evs.filter((e) => e.pubkey === pubkey).sort((a, b) => b.created_at - a.created_at)[0] ?? null;
   }
 
   /** Our effective role: speaker needs the host's approval and our own mic. */
@@ -568,6 +606,7 @@ export class Call {
         bg: this.bg?.announce ?? null,
         live: this.liveSpeakers(),
         video: this.hostVideo(),
+        tipTo: this.tipTo,
         ...(this.mode === 'named-everyone' ? { people: this.peopleList() } : {}),
         ...extra,
       });
@@ -714,6 +753,9 @@ export class Call {
       case 'lower':
         this.onHandMessage(m);
         return;
+      case 'tip':
+        this.onTipMessage(m, eventId);
+        return;
     }
     // Host hellos carry the roster; apply it before working out roles.
     if (m.type === 'hello' && m.from === this.hostPin.pubkey) {
@@ -726,6 +768,7 @@ export class Call {
       if (m.people !== undefined && this.mode === 'named-everyone') this.onPeople(m.people);
       const bg = hostBgAnnounce(m, m.from);
       if (bg !== undefined) this.onBgAnnounce(bg);
+      if (m.tipTo !== undefined && !sameTipTarget(this.tipTo, m.tipTo)) this.applyTipTarget(m.tipTo);
       const video = m.video ?? 'off';
       if (video !== this.hostVideoHeard) {
         this.hostVideoHeard = video;
@@ -1007,6 +1050,117 @@ export class Call {
       ts: m.ts,
       mine: false,
     });
+  }
+
+  // --- tips ------------------------------------------------------------------
+
+  /** Where tips go: ours as host, or what the host's hello says; null = the host does not accept tips. */
+  tipTarget(): TipTarget | null {
+    return this.tipTo;
+  }
+
+  /** Host: accept tips at `target` (null = off); announced in the next hello. */
+  setTipTarget(target: TipTarget | null) {
+    if (!this.isHost || sameTipTarget(this.tipTo, target)) return;
+    this.applyTipTarget(target);
+    this.helloSoon();
+  }
+
+  private applyTipTarget(target: TipTarget | null) {
+    this.tipTo = target;
+    // Zaps are confirmed by receipts on the room relays: listen for receipts to the zap recipient, signed by the announced zapper.
+    const key = target?.zapper ? `${target.p}:${target.zapper}` : '';
+    if (this.receiptsSub?.key !== key) {
+      this.receiptsSub?.close();
+      this.receiptsSub = null;
+      if (target?.zapper && !this.left) {
+        const close = this.pool.subscribe(
+          { kinds: [ZAP_RECEIPT_KIND], '#p': [target.p], since: Math.floor(Date.now() / 1000) - RECEIPT_LOOKBACK_SEC },
+          (ev) => this.onZapReceipt(ev),
+        );
+        this.receiptsSub = { key, close };
+      }
+    }
+    this.events.onTipTarget?.(target);
+  }
+
+  /**
+   * Tells the room about our tip (signed like chat; it names us like chat).
+   * A zap names its zap request and is only shown once its receipt arrives;
+   * a plain LNURL-pay is shown at once as our claim. Returns false when rate-limited.
+   */
+  sendTip(tip: TipClaim): boolean {
+    if (this.left || !this.chatLimiter.take()) return false;
+    this.reveal();
+    const ev = this.send({ type: 'tip', tip });
+    this.onTipFrom(this.pubkey, this.opts.profile, tip, ev.id, true);
+    return true;
+  }
+
+  private onTipMessage(m: SignalMessage, id: string) {
+    let lim = this.chatInLimits.get(m.from);
+    if (!lim) {
+      lim = new RateLimiter(5, 1000);
+      this.chatInLimits.set(m.from, lim);
+    }
+    if (!lim.take()) return;
+    const peer = this.peers.get(m.from);
+    if (peer && !peer.profile) {
+      peer.profile = m.profile!;
+      this.announceJoin(peer);
+      this.emit();
+    }
+    this.onTipFrom(m.from, m.profile!, m.tip!, id, false);
+  }
+
+  private onTipFrom(from: string, typed: Profile, tip: TipClaim, eventId: string, mine: boolean) {
+    const shown = mine ? this.selfProfile(typed) : this.shownProfile(from, typed);
+    const line: TipLine = {
+      id: tip.zap ?? eventId,
+      from,
+      name: shown.name,
+      ...(shown.verified ? { verified: { source: shown.source!, handle: shown.handle! } } : {}),
+      sats: tip.sats,
+      ...(tip.comment ? { comment: tip.comment } : {}),
+      status: 'claimed',
+      mine,
+    };
+    if (!tip.zap) {
+      this.events.onTip?.(line);
+      return;
+    }
+    if (this.zapsPending.has(tip.zap) || this.zapsShown.has(tip.zap)) return;
+    this.pruneZaps();
+    this.zapsPending.set(tip.zap, { at: Date.now(), line });
+    this.matchZap(tip.zap);
+  }
+
+  private onZapReceipt(ev: Event) {
+    const target = this.tipTo;
+    if (this.left || !target?.zapper) return;
+    const r = validateZapReceipt(ev, { zapper: target.zapper, p: target.p });
+    if (!r || this.zapsShown.has(r.requestId)) return;
+    this.pruneZaps();
+    this.zapReceipts.set(r.requestId, { at: Date.now(), receipt: r });
+    this.matchZap(r.requestId);
+  }
+
+  /** A zap is shown once both its announcement (who, in this room) and a valid receipt for the same amount are here. */
+  private matchZap(requestId: string) {
+    const p = this.zapsPending.get(requestId);
+    const r = this.zapReceipts.get(requestId);
+    if (!p || !r) return;
+    this.zapsPending.delete(requestId);
+    this.zapReceipts.delete(requestId);
+    if (r.receipt.msat !== p.line.sats * 1000) return;
+    this.zapsShown.add(requestId);
+    this.events.onTip?.({ ...p.line, status: 'confirmed' });
+  }
+
+  private pruneZaps() {
+    const old = Date.now() - TIP_MATCH_MS;
+    for (const [k, v] of this.zapsPending) if (v.at < old) this.zapsPending.delete(k);
+    for (const [k, v] of this.zapReceipts) if (v.at < old) this.zapReceipts.delete(k);
   }
 
   // --- speaking indicator for listeners -------------------------------------
@@ -1764,6 +1918,8 @@ export class Call {
     if (this.statsTimer) clearInterval(this.statsTimer);
     for (const p of this.peers.values()) this.closePc(p);
     this.peers.clear();
+    this.receiptsSub?.close();
+    this.receiptsSub = null;
     // Give the bye a moment to reach the relays before closing sockets.
     setTimeout(() => this.pool.close(), 300);
   }

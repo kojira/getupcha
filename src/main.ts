@@ -1,6 +1,6 @@
 import './style.css';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { Call, type ChatMessage, type Hand, type PeerView, type SelfView } from './call';
+import { Call, type ChatMessage, type Hand, type PeerView, type SelfView, type TipLine } from './call';
 import { parseConnectTimeouts } from './connect';
 import { t } from './i18n';
 import { DEFAULT_RELAYS, parseRelayList, type RelayStatus } from './relays';
@@ -34,6 +34,7 @@ import {
   makeBlueskyProof,
   makeNostrProof,
   nip07,
+  signWithNostrAccount,
   setJoinAsAccount,
   startBlueskyLogin,
   startNostrConnect,
@@ -76,6 +77,19 @@ import {
   type CropRect,
 } from './crop';
 import { logoButton } from './logo';
+import {
+  TIP_PRESETS,
+  MAX_TIP_COMMENT,
+  MAX_TIP_SATS,
+  TipError,
+  cleanLightningAddress,
+  fetchPayParams,
+  prepareTip,
+  profileLightning,
+  validTipSats,
+  type PreparedTip,
+  type TipTarget,
+} from './tips';
 import { CAMERA_KEY, cameraConstraints, mirrorSelfView, parseCameraChoice, type CameraChoice } from './video';
 
 // localStorage keys keep the first project name so saved names/settings survive the rename.
@@ -91,6 +105,8 @@ const TIMEOUTS_KEY = 'nostr-call:timeouts';
  * no longer carries the mode or name.
  */
 const HOST_KEY_PREFIX = 'nostr-call:host:';
+/** localStorage: the Lightning address the host last typed for tips (tips themselves are off until turned on in each room) */
+const TIP_ADDRESS_KEY = 'getupcha:tip-address';
 const MAX_COMFORTABLE = 5;
 
 const app = document.getElementById('app')!;
@@ -1357,7 +1373,9 @@ function showCall(s: CallSetup) {
   const chatSend = iconButton('send', t.send, { id: 'chat-send', className: 'filled' });
   chatSend.type = 'submit';
   const chatHint = el('p', { className: 'body-small muted', id: 'chat-hint', hidden: true });
-  const chatForm = el('form', { className: 'chat-form' }, chatInput, chatSend);
+  // ⚡: listeners and speakers send a tip when the host accepts them; the host opens its tip settings.
+  const tipButton = iconButton('bolt', isHost ? t.tipSettingsButton : t.tipButton, { id: 'tip', className: 'tip-btn', hidden: !isHost });
+  const chatForm = el('form', { className: 'chat-form' }, chatInput, tipButton, chatSend);
   const chatSection = el('section', { className: 'chat', id: 'chat' }, el('div', { className: 'chat-log-wrap' }, chatLog, newMessages), chatHint, chatForm);
   chatSection.setAttribute('aria-label', t.chat);
   /**
@@ -1492,6 +1510,8 @@ function showCall(s: CallSetup) {
   cameraList.setAttribute('aria-label', t.cameraPick);
   const cameraSheet = makeSheet('camera-sheet', t.cameraPick, cameraList);
   const leave = iconButton('call_end', t.leave, { id: 'leave', className: 'danger' });
+  const tipBody = el('div', { className: 'tip-body', id: 'tip-body' });
+  const tipSheet = makeSheet('tip-sheet', isHost ? t.tipSettingsButton : t.tipTitle, tipBody);
 
   app.append(
     bgLayer,
@@ -1522,6 +1542,7 @@ function showCall(s: CallSetup) {
     infoSheet.root,
     handsSheet.root,
     cameraSheet.root,
+    tipSheet.root,
     ...(bgSheet ? [bgSheet.root] : []),
   );
   fitVisualViewport();
@@ -1643,6 +1664,8 @@ function showCall(s: CallSetup) {
       onVerified: (pk, profile) => onVerified(pk, profile),
       onRevealed: () => void attachIdentity(),
       onBackground: (img) => setRoomBackground(bgLayer, img),
+      onTipTarget: (target) => onTipTarget(target),
+      onTip: (tip) => addTipLine(tip),
       onFeedStats: (st) => {
         uploadLine.hidden = st.connected === 0;
         uploadLine.textContent = t.upload(st.uploadKbps, st.connected);
@@ -1946,7 +1969,7 @@ function showCall(s: CallSetup) {
 
   /** A proof checked after the lines were shown: mark them verified (and use the account name) to that person's chat lines. */
   function onVerified(pubkey: string, profile: Profile) {
-    for (const li of chatLog.querySelectorAll<HTMLLIElement>('li[data-from]')) {
+    for (const li of chatLog.querySelectorAll<HTMLLIElement>('li[data-from]:not(.tip)')) {
       if (li.dataset.from !== pubkey || li.classList.contains('mine')) continue;
       renderChatName(li.querySelector('.chat-name')!, profile.name, (li.dataset.role as Role) ?? 'listener', profile);
     }
@@ -1955,6 +1978,291 @@ function showCall(s: CallSetup) {
   function addSystemLine(text: string) {
     appendChatLine(el('li', { className: 'system', textContent: text }));
   }
+
+  // --- Lightning tips -----------------------------------------------------------
+
+  let tipTarget: TipTarget | null = null;
+  /** host: what came in during this room (confirmed zaps, and unconfirmed LNURL-pay claims) */
+  const tipTotals = { confirmed: 0, claimed: 0 };
+  /** the zap we are paying, so its receipt can close the sheet */
+  let tipPendingZap: string | null = null;
+  let tipBusy = false;
+
+  function onTipTarget(target: TipTarget | null) {
+    tipTarget = target;
+    if (!isHost) {
+      tipButton.hidden = !target;
+      if (!target && tipSheet.isOpen()) tipSheet.close();
+    } else if (tipSheet.isOpen()) renderTipHost();
+  }
+
+  function addTipLine(tip: TipLine) {
+    const li = el('li', { className: `tip${tip.mine ? ' mine' : ''}` });
+    li.dataset.status = tip.status;
+    li.dataset.from = tip.from;
+    li.dataset.sats = String(tip.sats);
+    li.append(el('span', { className: 'tip-text', textContent: t.tipLine(tip.mine ? `${tip.name} (${t.you})` : tip.name, tip.sats) }));
+    if (tip.status === 'claimed') {
+      const chip = el('span', { className: 'chip assist tip-unconfirmed', textContent: t.tipUnconfirmed, title: t.tipUnconfirmedTitle });
+      li.append(chip);
+    }
+    if (tip.comment) li.append(el('span', { className: 'chat-text tip-comment', textContent: tip.comment }));
+    appendChatLine(li);
+    if (clearView && !tip.mine) {
+      clearViewUnread++;
+      renderClearView();
+    }
+    if (isHost) {
+      if (tip.status === 'confirmed') tipTotals.confirmed += tip.sats;
+      else tipTotals.claimed += tip.sats;
+      renderTipTotal();
+    }
+    if (tip.mine && tip.id === tipPendingZap) {
+      tipPendingZap = null;
+      tipSheet.close();
+      showToast(t.tipSent);
+    }
+  }
+
+  const tipTotalLine = el('p', { className: 'body-medium tip-total', id: 'tip-total' });
+  function renderTipTotal() {
+    tipTotalLine.textContent = t.tipTotal(tipTotals.confirmed, tipTotals.claimed);
+    tipTotalLine.dataset.confirmed = String(tipTotals.confirmed);
+    tipTotalLine.dataset.claimed = String(tipTotals.claimed);
+  }
+  renderTipTotal();
+
+  function tipErrorText(e: unknown): string {
+    if (e instanceof TipError) {
+      if (e.kind === 'address') return t.tipErrAddress;
+      if (e.kind === 'network') return t.tipErrNetwork;
+      if (e.kind === 'amount') return t.tipErrAmount;
+      if (e.kind === 'invoice') return t.tipErrInvoice;
+      return t.tipErrServer(e.message);
+    }
+    return t.tipErrPay;
+  }
+
+  /** The tipper's Nostr login signs the zap request (it may refuse: then an anonymous zap). */
+  const accountSigner = () => {
+    const l = s.login;
+    return l && (l.method === 'nip07' || l.method === 'nip46') ? (tmpl: Parameters<typeof signWithNostrAccount>[1]) => signWithNostrAccount(l, tmpl) : null;
+  };
+
+  /** The payer's sheet: presets (one tap), a custom amount and an optional public comment. */
+  function renderTipPay() {
+    const comment = el('input', { id: 'tip-comment', maxLength: MAX_TIP_COMMENT, autocomplete: 'off', placeholder: t.tipComment });
+    comment.setAttribute('aria-label', t.tipComment);
+    const presets = el('div', { className: 'tip-presets', id: 'tip-presets', role: 'group' });
+    presets.setAttribute('aria-label', t.tipAmount);
+    for (const sats of TIP_PRESETS) {
+      const b = el('button', { className: 'btn tonal tip-preset', type: 'button' }, icon('bolt'), el('span', { textContent: t.tipSats(sats) }));
+      b.dataset.sats = String(sats);
+      b.onclick = () => void payTip(sats, comment.value);
+      presets.append(b);
+    }
+    const custom = el('input', { id: 'tip-custom', type: 'number', min: '1', max: String(MAX_TIP_SATS), step: '1', inputMode: 'numeric', placeholder: t.tipCustom });
+    custom.setAttribute('aria-label', t.tipCustom);
+    const customGo = iconButton('send', t.tipSendCustom, { id: 'tip-custom-send', className: 'filled' });
+    customGo.type = 'submit';
+    const customForm = el('form', { className: 'tip-custom' }, custom, customGo);
+    customForm.onsubmit = (e) => {
+      e.preventDefault();
+      const sats = Number(custom.value);
+      if (!validTipSats(sats)) return custom.focus();
+      void payTip(sats, comment.value);
+    };
+    tipBody.replaceChildren(presets, customForm, comment, el('p', { className: 'body-small muted', textContent: t.tipNote }));
+  }
+
+  function setTipBusy(on: boolean) {
+    tipBusy = on;
+    for (const b of tipBody.querySelectorAll<HTMLButtonElement>('button')) b.disabled = on;
+    let status = tipBody.querySelector<HTMLElement>('#tip-status');
+    if (on && !status) {
+      status = el('p', { className: 'body-small muted tip-status', id: 'tip-status', role: 'status' }, el('span', { className: 'spinner' }), t.tipPreparing);
+      tipBody.append(status);
+    } else if (!on) status?.remove();
+  }
+
+  async function payTip(sats: number, commentText: string) {
+    const target = tipTarget;
+    if (!target || tipBusy) return;
+    setTipBusy(true);
+    let prep: PreparedTip;
+    try {
+      prep = await prepareTip({ target, sats, comment: commentText, relays: loadRelays(), fetch: (u, i) => fetch(u, i), signAccount: accountSigner() });
+    } catch (e) {
+      console.warn('tip', e);
+      setTipBusy(false);
+      showToast(tipErrorText(e), true);
+      return;
+    }
+    if (tipTarget !== target || leftRoom) return setTipBusy(false);
+    const comment = commentText.trim() || undefined;
+    // A zap is announced before paying: others show it only when its receipt reaches the room relays.
+    if (prep.zapRequest) {
+      tipPendingZap = prep.zapRequest.id;
+      if (!call.sendTip({ sats, zap: prep.zapRequest.id, ...(comment ? { comment } : {}) })) {
+        setTipBusy(false);
+        tipPendingZap = null;
+        return showToast(t.tipErrTooFast, true);
+      }
+    }
+    const announcePlain = () => {
+      if (!prep.zapRequest) call.sendTip({ sats, ...(comment ? { comment } : {}) });
+    };
+    const webln = (window as any).webln;
+    if (webln && typeof webln.sendPayment === 'function') {
+      try {
+        if (typeof webln.enable === 'function') await webln.enable();
+        await webln.sendPayment(prep.pr);
+        setTipBusy(false);
+        announcePlain();
+        if (prep.zapRequest) {
+          if (tipPendingZap) {
+            tipSheet.close();
+            showToast(t.tipWaitReceipt);
+          }
+        } else {
+          tipSheet.close();
+          showToast(t.tipSent);
+        }
+        return;
+      } catch (e) {
+        console.warn('webln', e);
+        showToast(t.tipErrPay, true);
+        // Fall through to the QR: any wallet can still pay the invoice.
+      }
+    }
+    setTipBusy(false);
+    void showInvoice(prep, sats, announcePlain);
+  }
+
+  /** No WebLN: the invoice as a QR, with copy and open-in-wallet; a plain LNURL-pay is announced when the payer says it is paid. */
+  async function showInvoice(prep: PreparedTip, sats: number, announcePlain: () => void) {
+    const { default: qrcode } = await import('qrcode-generator');
+    const qr = qrcode(0, 'L');
+    // Upper case: the QR alphanumeric mode makes a smaller code (bech32 is case-insensitive).
+    qr.addData(`lightning:${prep.pr}`.toUpperCase(), 'Alphanumeric');
+    qr.make();
+    const img = el('img', { src: qr.createDataURL(4, 4), alt: t.tipPayInWallet, className: 'tip-qr', id: 'tip-qr' });
+    const copy = el('button', { className: 'btn tonal', id: 'tip-copy', type: 'button' }, icon('content_copy'), t.tipCopy);
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(prep.pr);
+        showToast(t.tipCopied);
+      } catch {
+        /* no clipboard: the invoice text is selectable below */
+      }
+    };
+    const open = el('a', { className: 'btn filled', id: 'tip-open', href: `lightning:${prep.pr}` }, icon('open_in_new'), t.tipOpenWallet);
+    const actions = el('div', { className: 'tip-actions' }, copy, open);
+    const parts: HTMLElement[] = [
+      el('p', { className: 'body-medium', textContent: `${t.tipSats(sats)} · ${t.tipPayInWallet}` }),
+      img,
+      el('p', { className: 'body-small muted tip-invoice', id: 'tip-invoice', textContent: prep.pr }),
+      actions,
+    ];
+    if (prep.zapRequest) parts.push(el('p', { className: 'body-small muted', textContent: t.tipQrWait }));
+    else {
+      const paid = el('button', { className: 'btn text', id: 'tip-paid', type: 'button', textContent: t.tipPaidClaim });
+      paid.onclick = () => {
+        announcePlain();
+        tipSheet.close();
+      };
+      actions.append(paid);
+    }
+    tipBody.replaceChildren(...parts);
+    if (!tipSheet.isOpen()) tipSheet.open();
+  }
+
+  /** The host's tip settings: off by default; the Nostr profile's lud16/lud06 or a typed Lightning address. */
+  let tipProfileAddress: string | null | undefined;
+  let tipChoice: 'profile' | 'typed' = 'profile';
+  function renderTipHost() {
+    const on = !!tipTarget;
+    const toggle = el('input', { type: 'checkbox', id: 'tip-accept', checked: on });
+    const toggleRow = el('label', { className: 'switch-row', htmlFor: 'tip-accept' }, el('span', { textContent: t.tipAccept }), toggle);
+    const nostrLogin = s.login && s.login.method !== 'bluesky' ? s.login : null;
+    const typed = el('input', {
+      id: 'tip-address',
+      type: 'email',
+      autocomplete: 'off',
+      placeholder: t.tipAddressPlaceholder,
+      value: tipTarget && tipChoice === 'typed' ? tipTarget.ln : (localStorage.getItem(TIP_ADDRESS_KEY) ?? ''),
+    });
+    typed.setAttribute('aria-label', t.tipOtherAddress);
+    const choices = el('div', { className: 'tip-choices' });
+    if (nostrLogin && tipProfileAddress) {
+      const mk = (v: 'profile' | 'typed', label: string) => {
+        const r = el('input', { type: 'radio', name: 'tip-source', value: v, id: `tip-source-${v}`, checked: tipChoice === v });
+        r.onchange = () => {
+          tipChoice = v;
+          typed.hidden = v !== 'typed';
+        };
+        return el('label', { className: 'radio' }, r, el('span', { className: 'ellipsis', textContent: label }));
+      };
+      choices.append(mk('profile', t.tipFromProfile(tipProfileAddress)), mk('typed', t.tipOtherAddress));
+      typed.hidden = tipChoice !== 'typed';
+    } else {
+      tipChoice = 'typed';
+    }
+    const save = el('button', { className: 'btn filled', id: 'tip-save', type: 'button', textContent: t.tipSave });
+    const mode = el('p', { className: 'body-small muted', id: 'tip-mode', textContent: on ? (tipTarget!.zapper ? t.tipModeZap : t.tipModePlain) : t.tipOff });
+    mode.dataset.mode = on ? (tipTarget!.zapper ? 'zap' : 'plain') : 'off';
+    const apply = async () => {
+      if (!toggle.checked) {
+        call.setTipTarget(null);
+        renderTipHost();
+        return;
+      }
+      const ln = cleanLightningAddress(tipChoice === 'profile' && tipProfileAddress ? tipProfileAddress : typed.value);
+      if (!ln) {
+        showToast(t.tipErrAddress, true);
+        toggle.checked = !!tipTarget;
+        return typed.focus();
+      }
+      if (tipChoice === 'typed') localStorage.setItem(TIP_ADDRESS_KEY, ln);
+      save.disabled = toggle.disabled = true;
+      mode.textContent = t.tipChecking;
+      try {
+        // Our own wallet provider tells whether it does zaps (and with which key it signs the receipts).
+        const params = await fetchPayParams(ln, (u, i) => fetch(u, i));
+        const p = nostrLogin ? nostrLogin.pubkey : call.pubkey;
+        call.setTipTarget({ ln, p, ...(params.nostrPubkey ? { zapper: params.nostrPubkey } : {}) });
+      } catch (e) {
+        console.warn('tip address', e);
+        showToast(tipErrorText(e), true);
+      }
+      renderTipHost();
+    };
+    toggle.onchange = () => void apply();
+    save.onclick = () => void apply();
+    typed.onkeydown = (e) => {
+      if (e.key === 'Enter') void apply();
+    };
+    tipBody.replaceChildren(toggleRow, choices, typed, save, mode, tipTotalLine, el('p', { className: 'body-small muted', textContent: t.tipHostNote }));
+    if (tipProfileAddress === undefined && nostrLogin) {
+      // The lud16/lud06 of our verified kind 0, from the room relays only.
+      tipProfileAddress = null;
+      void call
+        .queryMetadata(nostrLogin.pubkey)
+        .then((ev) => {
+          tipProfileAddress = profileLightning(ev, nostrLogin.pubkey);
+          if (tipProfileAddress && !tipTarget) tipChoice = 'profile';
+          if (tipSheet.isOpen()) renderTipHost();
+        })
+        .catch(() => {});
+    }
+  }
+
+  tipButton.onclick = () => {
+    if (isHost) renderTipHost();
+    else if (!tipTarget) return;
+    else if (!tipBusy) renderTipPay();
+    tipSheet.open();
+  };
 
   chatForm.onsubmit = (e) => {
     e.preventDefault();

@@ -134,7 +134,7 @@ export async function startNostrConnect(relays: string[], signal: AbortSignal): 
   const { createNostrConnectURI, BunkerSigner } = await nip46();
   const clientSk = generateSecretKey();
   const secret = toHex(crypto.getRandomValues(new Uint8Array(8)));
-  const uri = createNostrConnectURI({ clientPubkey: getPublicKey(clientSk), relays, secret, name: 'getupcha', perms: ['sign_event:27333'] });
+  const uri = createNostrConnectURI({ clientPubkey: getPublicKey(clientSk), relays, secret, name: 'getupcha', perms: ['sign_event:27333', 'sign_event:9734'] });
   const wait = (async () => {
     const signer = await BunkerSigner.fromURI(clientSk, uri, { pool: await signerPool(clientSk), skipSwitchRelays: true }, signal);
     const pubkey = await signer.getPublicKey();
@@ -175,6 +175,23 @@ export async function makeNostrProof(l: Extract<StoredLogin, { method: 'nip07' |
   }
   if (!verifyEvent(ev) || ev.pubkey !== l.pubkey || ev.kind !== tmpl.kind) throw new Error('the signer returned a bad event');
   return nostrProofFromEvent(ev);
+}
+
+/**
+ * Asks the Nostr account to sign an event (a zap request). The extension or
+ * the remote signer may refuse; the caller then falls back to a throwaway key.
+ */
+export async function signWithNostrAccount(l: Extract<StoredLogin, { method: 'nip07' | 'nip46' }>, tmpl: EventTemplate): Promise<Event> {
+  let ev: Event;
+  if (l.method === 'nip07') {
+    const n = nip07();
+    if (!n) throw new Error('the Nostr extension is gone');
+    ev = await n.signEvent(tmpl);
+  } else {
+    ev = await (await bunkerFor(l)).signEvent(tmpl);
+  }
+  if (!verifyEvent(ev) || ev.pubkey !== l.pubkey || ev.kind !== tmpl.kind) throw new Error('the signer returned a bad event');
+  return ev;
 }
 
 // --- Bluesky -------------------------------------------------------------------

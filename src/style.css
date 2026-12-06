@@ -618,3 +618,28 @@ button.pulse { animation: pulse 1.4s ease-in-out infinite; box-shadow: 0 0 0 0 v
 /* chat names stay light over the video (the success green would vanish in a green picture) */
 #app.video-full .chat-name { color: #e8def8; }
 #app.video-full li.mine .chat-name { color: #c8f0d0; }
+
+/* Lightning tips (v13): the ⚡ button by the chat input, the tip sheet, the QR, and the factual chat line */
+.chat-form .tip-btn { color: var(--md-tertiary, var(--md-primary)); }
+.tip-body { display: flex; flex-direction: column; gap: var(--sp-3); }
+.tip-body > * { margin: 0; }
+.tip-presets { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); }
+.tip-presets .btn { min-height: var(--touch); width: 100%; }
+.tip-presets .icon { width: 18px; height: 18px; }
+.tip-custom { display: flex; gap: var(--sp-2); align-items: center; }
+.tip-custom input { flex: 1; min-width: 0; }
+.tip-status { display: flex; align-items: center; gap: var(--sp-2); }
+.tip-qr { width: min(240px, 70vw); height: auto; aspect-ratio: 1; image-rendering: pixelated; background: #fff; border-radius: var(--shape-sm); align-self: center; display: block; }
+.tip-invoice { font-family: ui-monospace, monospace; font-size: 0.6875rem; line-height: 1rem; max-height: 3em; overflow: hidden; overflow-wrap: anywhere; user-select: all; }
+.tip-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.sheet-body .tip-actions .btn { align-self: auto; }
+a.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); min-height: 40px; padding: 0 var(--sp-5); border-radius: var(--shape-full); text-decoration: none; font-size: 0.875rem; font-weight: 500; }
+.tip-choices { display: flex; flex-direction: column; gap: var(--sp-1); }
+.tip-choices:empty { display: none; }
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin: 0; min-height: var(--touch); font-size: 1rem; font-weight: 400; letter-spacing: 0; color: var(--md-on-surface); }
+.switch-row input[type='checkbox'] { width: 24px; height: 24px; min-height: 0; margin: 0; accent-color: var(--md-primary); flex: none; }
+.chat-log li.tip { font-weight: 500; }
+.chat-log li.tip .tip-text { color: var(--md-tertiary, var(--md-primary)); }
+.chat-log li.tip .tip-comment { display: block; font-weight: 400; }
+.chat-log li.tip[data-status='claimed'] .tip-text { opacity: 0.8; }
+.chat-log li.tip .tip-unconfirmed { margin-left: var(--sp-2); vertical-align: middle; }
