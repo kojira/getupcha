@@ -243,6 +243,8 @@ details summary:hover { background: color-mix(in srgb, var(--md-primary) 8%, tra
 }
 #app.room-view .top-bar { flex: none; min-height: 56px; padding-left: calc(var(--sp-4) + var(--safe-l)); }
 #app.room-view .top-bar h1 { font-size: 1.125rem; line-height: 1.5rem; }
+/* Narrow phones: the room name keeps its room; the mode icon goes (the Info sheet shows the mode too). */
+@media (max-width: 420px) { #app.room-view #mode-button { display: none; } }
 /* The stage sits at the top, compact (≤ 45% of the screen); the chat takes the rest. */
 .stage {
   position: relative; flex: none; max-height: 45%; min-height: 0; display: flex; flex-direction: column;
@@ -299,7 +301,8 @@ details summary:hover { background: color-mix(in srgb, var(--md-primary) 8%, tra
 .tile .label { width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .tile .name { width: 100%; font-size: 0.9375rem; line-height: 1.25rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .meta { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: var(--sp-1); max-width: 100%; min-width: 0; }
-.tile .sub { display: inline-flex; gap: var(--sp-1); align-items: center; max-width: 100%; min-width: 0; }
+.tile .sub { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-1); align-items: center; max-width: 100%; min-width: 0; }
+.tile .sub .verified { max-width: 100%; min-width: 0; }
 .tile .sub:empty { display: none; }
 .tile .state { font-size: 0.75rem; line-height: 1rem; color: var(--md-on-surface-variant); max-width: 100%; }
 .tile .state:empty { display: none; }
