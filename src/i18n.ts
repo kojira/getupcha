@@ -169,6 +169,8 @@ const en = {
   showComments: 'Show comments',
   showCommentsUnread: (n: number) => `Show comments (${n} new)`,
   clearViewHint: 'Tap to show comments',
+  roomHost: (name: string) => `Host: ${name}`,
+  peekNote: 'To show the room info before you join, this page reads the room relays (they see your IP address). Nothing is sent to the room until you join.',
 };
 
 const ja: typeof en = {
@@ -340,6 +342,8 @@ const ja: typeof en = {
   showComments: 'コメントを表示',
   showCommentsUnread: (n: number) => `コメントを表示（新着 ${n} 件）`,
   clearViewHint: 'タップでコメントを表示',
+  roomHost: (name: string) => `ホスト：${name}`,
+  peekNote: '参加前にルームの情報を表示するため、ルームのリレーを読み取ります（リレーにはあなたの IP アドレスが見えます）。参加するまでルームには何も送りません。',
 };
 
 export type Strings = typeof en;

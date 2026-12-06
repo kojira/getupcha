@@ -101,13 +101,13 @@ export interface SignalMessage {
   hand?: boolean;
   /** hello: please (re)build our link — we pressed Retry or no offer came */
   retry?: boolean;
-  /** host hello: the room mode (re-asserts the one in the link; the stricter wins) */
+  /** host hello: the room mode (v1 link: re-asserts the one in the link, the stricter wins; v2 link: authoritative) */
   mode?: RoomMode;
   /** host hello, `named-everyone` only: named listeners as `[id, name]`, id = first 16 hex of the pubkey */
   people?: [string, string][];
   /** host hello: speakers whose mesh link with the host is connected (for everyone's "Connecting…") */
   live?: string[];
-  /** host hello: the room name ('' = none); wins over the one in the link */
+  /** host hello: the room name ('' = none); wins over the one in a v1 link, the only source for a v2 link */
   roomName?: string;
   /**
    * host hello: the room background (hash, size, type, dimensions), null =
@@ -360,8 +360,8 @@ export type Role = 'host' | 'speaker' | 'listener';
 const ROLES: ReadonlySet<string> = new Set(['host', 'speaker', 'listener']);
 
 /**
- * The role we accept for a peer. "host" is only believed from the pubkey pinned
- * in the room link. "speaker" needs both the peer's own claim (it has turned
+ * The role we accept for a peer. "host" is only believed from the pinned host
+ * pubkey (in a v1 link, or matched to a v2 link's fingerprint; see `HostPin`). "speaker" needs both the peer's own claim (it has turned
  * its mic on) and the host's signed approval (it is in the roster). Everyone
  * else is a listener.
  */
@@ -402,7 +402,8 @@ export class Roster {
   private speakers = new Set<string>();
   private version = 0;
 
-  constructor(readonly hostPubkey: string) {}
+  /** null until a v2 link's host is pinned (see `HostPin`); then nothing applies before that. */
+  constructor(public hostPubkey: string | null) {}
 
   has(pubkey: string): boolean {
     return this.speakers.has(pubkey);

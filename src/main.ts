@@ -4,7 +4,20 @@ import { Call, type ChatMessage, type Hand, type PeerView, type SelfView } from 
 import { parseConnectTimeouts } from './connect';
 import { t } from './i18n';
 import { DEFAULT_RELAYS, parseRelayList, type RelayStatus } from './relays';
-import { MAX_ROOM_NAME_LENGTH, cleanRoomName, deriveRoomKeys, formatRoomFragment, newRoomSecret, parseRoomFragment, type RoomLink, type RoomMode } from './room';
+import {
+  MAX_ROOM_NAME_LENGTH,
+  cleanRoomName,
+  deriveRoomKeys,
+  formatRoomFragment,
+  hostFingerprint,
+  isRoomMode,
+  linkNamesHost,
+  newRoomSecret,
+  parseRoomFragment,
+  type RoomLink,
+  type RoomMode,
+} from './room';
+import { RoomPeek, type RoomPreview } from './peek';
 import { MAX_CHAT_LENGTH, type Profile, type Role } from './signal';
 import { BLUESKY_BINDING_COLLECTION, roomTagHash, type IdentityProof } from './identity';
 import {
@@ -70,7 +83,12 @@ const RELAYS_KEY = 'nostr-call:relays';
 const ICE_KEY = 'nostr-call:ice';
 /** test/debug override of the connect timeouts (JSON, see `ConnectTimeouts`) */
 const TIMEOUTS_KEY = 'nostr-call:timeouts';
-/** sessionStorage: the host's per-call secret key, so a reload of the host tab stays host. */
+/**
+ * sessionStorage, so a reload of the host tab stays host: v1 links store the
+ * host's per-call secret key (hex) under the host pubkey; v2 links store
+ * `{ sk, mode, name }` (JSON) under the host-key fingerprint, since the link
+ * no longer carries the mode or name.
+ */
 const HOST_KEY_PREFIX = 'nostr-call:host:';
 const MAX_COMFORTABLE = 5;
 
@@ -803,7 +821,45 @@ function identityPanel(onChange: () => void): { root: HTMLElement; useAccount():
 /** The background set up on the create screen (with its original and crop), handed to the room. */
 let startBackground: HostBackground = noHostBackground();
 
+interface HostSession {
+  secretKey: Uint8Array;
+  mode?: RoomMode;
+  roomName?: string;
+}
+
+/** Our saved host key for this link, if this tab created the room. */
+function loadHostSession(link: RoomLink): HostSession | null {
+  if (link.v === 1) {
+    const sk = fromHex(sessionStorage.getItem(HOST_KEY_PREFIX + link.hostPubkey) ?? '');
+    return sk && getPublicKey(sk) === link.hostPubkey ? { secretKey: sk, mode: link.mode, roomName: link.name } : null;
+  }
+  try {
+    const x = JSON.parse(sessionStorage.getItem(HOST_KEY_PREFIX + link.hostFp) ?? 'null');
+    const sk = fromHex(typeof x?.sk === 'string' ? x.sk : '');
+    if (!sk || !linkNamesHost(link, getPublicKey(sk))) return null;
+    return { secretKey: sk, mode: isRoomMode(x.mode) ? x.mode : 'anonymous', roomName: cleanRoomName(x.name) ?? '' };
+  } catch {
+    return null;
+  }
+}
+
+function saveHostSession(link: RoomLink, sk: Uint8Array, mode: RoomMode, roomName: string) {
+  if (link.v === 1) sessionStorage.setItem(HOST_KEY_PREFIX + link.hostPubkey, toHex(sk));
+  else sessionStorage.setItem(HOST_KEY_PREFIX + link.hostFp, JSON.stringify({ sk: toHex(sk), mode, name: roomName }));
+}
+
+/** The join screen's read-only look at the room; closed when the screen goes (or handed to the room as its result). */
+let activePeek: RoomPeek | null = null;
+let peekEndedTimer: ReturnType<typeof setTimeout> | null = null;
+function stopPeek() {
+  activePeek?.close();
+  activePeek = null;
+  if (peekEndedTimer) clearTimeout(peekEndedTimer);
+  peekEndedTimer = null;
+}
+
 function showStart(link: RoomLink | null, error?: string) {
+  stopPeek();
   app.replaceChildren();
   if (!link) startBackground = noHostBackground();
   app.className = 'start-view';
@@ -813,16 +869,85 @@ function showStart(link: RoomLink | null, error?: string) {
     ? null
     : el('input', { id: 'room-name', placeholder: t.roomNamePlaceholder, maxLength: MAX_ROOM_NAME_LENGTH, autocomplete: 'off' });
   const heading = el('h1', { id: 'room-title', className: 'title-large' });
-  setRoomTitle(heading, link?.name);
+  const hostSession = link ? loadHostSession(link) : null;
+  setRoomTitle(heading, hostSession?.roomName ?? (link?.v === 1 ? link.name : undefined));
   const identity = identityPanel(() => {});
   const go = el('button', { className: 'btn filled wide', id: 'go', type: 'button', textContent: link ? t.joinCall : t.newCall });
   const errorBox = el('div', { className: 'notice error', role: 'alert', hidden: !error, textContent: error ?? '' });
+
+  // A room link: what the room is, read from the host's signed hello before joining (nothing is sent).
+  let preview: RoomPreview | null = null;
+  const knownMode = hostSession?.mode ?? (link?.v === 1 ? link.mode : undefined);
+  let modeBox: HTMLElement | null = link && knownMode ? modeInfo(knownMode, false) : null;
+  const peekStatus = el('p', { className: 'body-small muted', id: 'room-peek-status', textContent: t.connecting });
+  const hostLine = el('p', { className: 'body-medium', id: 'room-host', hidden: true });
+  const peekBackToTop = el('button', { className: 'btn filled', id: 'back-to-top', type: 'button', textContent: t.backToTop });
+  const peekKeepWaiting = el('button', { className: 'btn text', id: 'keep-waiting', type: 'button', textContent: t.keepWaiting });
+  const peekEnded = el(
+    'div',
+    { className: 'host-ended', id: 'host-ended', hidden: true },
+    el('p', { className: 'body-medium', id: 'host-ended-text', textContent: t.hostEnded }),
+    el('div', { className: 'row' }, peekKeepWaiting, peekBackToTop),
+  );
+  peekEnded.setAttribute('role', 'status');
+  const peekBox = el('section', { className: 'room-peek', id: 'room-peek' }, peekStatus, hostLine, ...(modeBox ? [modeBox] : []), peekEnded);
+  peekBox.dataset.state = 'connecting';
+  const modeSlot = el('div', { id: 'mode-slot' });
+  if (link && !hostSession) {
+    const timeouts = parseConnectTimeouts(localStorage.getItem(TIMEOUTS_KEY));
+    const armEnded = () => {
+      if (peekEndedTimer) clearTimeout(peekEndedTimer);
+      peekEndedTimer = setTimeout(() => {
+        peekEndedTimer = null;
+        if (preview) return;
+        peekStatus.hidden = true;
+        peekEnded.hidden = false;
+        peekBox.dataset.state = 'ended';
+      }, timeouts.hostGoneMs);
+    };
+    peekKeepWaiting.onclick = () => {
+      peekEnded.hidden = true;
+      peekStatus.hidden = false;
+      peekBox.dataset.state = 'connecting';
+      armEnded();
+    };
+    peekBackToTop.onclick = goTop;
+    const onPreview = (p: RoomPreview) => {
+      preview = p;
+      if (peekEndedTimer) clearTimeout(peekEndedTimer);
+      peekEndedTimer = null;
+      peekStatus.hidden = true;
+      peekEnded.hidden = true;
+      peekBox.dataset.state = 'found';
+      setRoomTitle(heading, p.roomName);
+      hostLine.textContent = p.hostName ? t.roomHost(p.hostName) : '';
+      hostLine.hidden = !p.hostName;
+      if (modeBox?.dataset.mode !== p.mode) {
+        const next = modeInfo(p.mode, false);
+        if (modeBox) modeBox.replaceWith(next);
+        else hostLine.after(next);
+        modeBox = next;
+      }
+    };
+    const peekLink = link;
+    void deriveRoomKeys(link.secret).then((keys) => {
+      // The screen may have changed while the keys were derived.
+      if (!peekBox.isConnected) return;
+      activePeek = new RoomPeek(peekLink, keys, loadRelays(), onPreview);
+      (window as any).__roomPeek = activePeek; // for the E2E test
+      armEnded();
+    });
+  } else {
+    peekStatus.hidden = true;
+    peekBox.dataset.state = hostSession ? 'host' : 'connecting';
+  }
+
   go.onclick = async () => {
     const n = name.value.trim() || t.namePlaceholder.replace(/^.*[:：]\s*/, '');
     localStorage.setItem(NAME_KEY, n);
     go.disabled = true;
     try {
-      await startCall(link, n, picker?.value() ?? 'named-host', cleanRoomName(roomNameInput?.value ?? '') ?? '', identity.useAccount());
+      await startCall(link, n, picker?.value() ?? 'named-host', cleanRoomName(roomNameInput?.value ?? '') ?? '', identity.useAccount(), preview);
     } catch (e) {
       console.error(e);
       errorBox.textContent = t.micError;
@@ -838,7 +963,7 @@ function showStart(link: RoomLink | null, error?: string) {
     t.info,
     el('p', { className: 'body-medium', textContent: t.tagline }),
     el('p', { className: 'body-small muted', id: 'ip-note', textContent: t.ipNote }),
-    ...(link ? [] : [el('p', { className: 'body-small muted', textContent: t.modeFixed })]),
+    ...(link ? [el('p', { className: 'body-small muted', id: 'peek-note', textContent: t.peekNote })] : [el('p', { className: 'body-small muted', textContent: t.modeFixed })]),
     el('p', { className: 'body-small muted', textContent: t.privacy }),
     el('p', { className: 'body-small muted', id: 'identity-note', textContent: t.identityNote }),
   );
@@ -886,7 +1011,7 @@ function showStart(link: RoomLink | null, error?: string) {
       el('label', { htmlFor: 'name', textContent: t.yourName }),
       name,
       identity.root,
-      picker ? picker.root : modeInfo(link!.mode, false),
+      picker ? picker.root : peekBox,
       ...(bgRow ? [bgRow] : []),
       errorBox,
       go,
@@ -898,37 +1023,60 @@ function showStart(link: RoomLink | null, error?: string) {
   );
 }
 
-async function startCall(link: RoomLink | null, name: string, newMode: RoomMode, newRoomName: string, login: StoredLogin | null) {
+async function startCall(
+  link: RoomLink | null,
+  name: string,
+  newMode: RoomMode,
+  newRoomName: string,
+  login: StoredLogin | null,
+  preview: RoomPreview | null = null,
+) {
+  // The join screen's look at the room ends here; what it learned goes to the room.
+  stopPeek();
   // Audio playback must start from this tap (iOS Safari).
   const audioCtx = new AudioContext();
   void audioCtx.resume();
 
   let secretKey: Uint8Array;
   let role: 'host' | 'listener';
+  let mode: RoomMode;
+  let roomName: string;
+  let hostPubkey: string | undefined;
   if (!link) {
+    // A new room gets a short (v2) link: the secret and the host-key fingerprint only.
     secretKey = generateSecretKey();
-    link = { secret: newRoomSecret(), hostPubkey: getPublicKey(secretKey), mode: newMode, ...(newRoomName ? { name: newRoomName } : {}) };
+    hostPubkey = getPublicKey(secretKey);
+    link = { v: 2, secret: newRoomSecret(), hostFp: hostFingerprint(hostPubkey) };
     role = 'host';
+    mode = newMode;
+    roomName = newRoomName;
   } else {
-    const saved = fromHex(sessionStorage.getItem(HOST_KEY_PREFIX + link.hostPubkey) ?? '');
-    if (saved && getPublicKey(saved) === link.hostPubkey) {
-      secretKey = saved;
+    const saved = loadHostSession(link);
+    if (saved) {
+      secretKey = saved.secretKey;
+      hostPubkey = getPublicKey(secretKey);
       role = 'host';
+      mode = saved.mode ?? 'named-host';
+      roomName = saved.roomName ?? '';
     } else {
       // Everyone but the host joins as a listener (v1 links too).
       secretKey = generateSecretKey();
       role = 'listener';
+      hostPubkey = link.v === 1 ? link.hostPubkey : preview?.hostPubkey;
+      // v2 before the host's hello: the strictest mode until the hello says otherwise.
+      mode = preview?.mode ?? (link.v === 1 ? link.mode : 'anonymous');
+      roomName = preview?.roomName ?? (link.v === 1 ? (link.name ?? '') : '');
     }
   }
   // The host starts muted on a silent placeholder track; the mic is asked for at the first unmute.
   const localStream = role === 'host' ? silentStream(audioCtx) : null;
   if (role === 'host') {
-    history.replaceState(null, '', '#' + formatRoomFragment(link!));
-    sessionStorage.setItem(HOST_KEY_PREFIX + link!.hostPubkey, toHex(secretKey));
+    history.replaceState(null, '', '#' + formatRoomFragment(link));
+    saveHostSession(link, secretKey, mode, roomName);
   }
 
   const keys = await deriveRoomKeys(link.secret);
-  showCall({ link: link!, name, role, secretKey, keys, localStream, audioCtx, login });
+  showCall({ link, hostPubkey, mode, roomName, name, role, secretKey, keys, localStream, audioCtx, login });
 }
 
 function getMic(): Promise<MediaStream> {
@@ -947,6 +1095,10 @@ function silentStream(ctx: AudioContext): MediaStream {
 
 interface CallSetup {
   link: RoomLink;
+  /** known host pubkey (v1 link, we are the host, or the join screen pinned it); else pinned from the first matching hello */
+  hostPubkey: string | undefined;
+  mode: RoomMode;
+  roomName: string;
   name: string;
   role: 'host' | 'listener';
   secretKey: Uint8Array;
@@ -1094,7 +1246,7 @@ function showCall(s: CallSetup) {
   app.className = 'room-view';
   const isHost = s.role === 'host';
   const heading = el('h1', { id: 'room-title', className: 'title-large' });
-  let roomName = s.link.name ?? '';
+  let roomName = s.roomName;
   setRoomTitle(heading, roomName);
   const tiles = el('div', { className: 'tiles', id: 'tiles' });
   /** persistent warnings (weak uplink, too many on stage, no path) as small chips */
@@ -1114,7 +1266,7 @@ function showCall(s: CallSetup) {
   };
   /** who is listening, as far as the room mode lets us know */
   const audienceLine = el('p', { className: 'body-small', id: 'audience', hidden: true });
-  let roomMode = s.link.mode;
+  let roomMode = s.mode;
   let modeBox = modeInfo(roomMode, true);
   const modeButton = iconButton(modeIcon(roomMode), t.modeDetails(modeBadge(roomMode)), { id: 'mode-button' });
   const uploadLine = el('p', { className: 'body-small muted', id: 'upload', hidden: true });
@@ -1423,12 +1575,13 @@ function showCall(s: CallSetup) {
   const call = new Call(
     {
       keys: s.keys,
-      hostPubkey: s.link.hostPubkey,
+      link: s.link,
+      hostPubkey: s.hostPubkey,
       secretKey: s.secretKey,
       profile: { name: s.name },
       role: s.role,
-      mode: s.link.mode,
-      roomName: s.link.name,
+      mode: s.mode,
+      roomName: s.roomName,
       anonymousLabel: t.anonymousLabel,
       listenerLabel: t.listenerLabel,
       relays: loadRelays(),
@@ -1540,18 +1693,20 @@ function showCall(s: CallSetup) {
     stepping = false;
     lastRole = self.role;
     if (self.roomName !== roomName) {
-      // The host's signed hello wins over the name in the link.
+      // The host's signed hello wins over the name in a v1 link (and is the only source for v2).
       roomName = self.roomName;
       setRoomTitle(heading, roomName);
     }
     if (self.mode !== roomMode) {
-      // The host's hello says a stricter mode than the link: show that one.
+      // v1: the host's hello says a stricter mode than the link; v2: the hello sets the mode.
       roomMode = self.mode;
       const next = modeInfo(roomMode, true);
       modeBox.replaceWith(next);
       modeBox = next;
       setIcon(modeButton, modeIcon(roomMode));
       setLabel(modeButton, t.modeDetails(modeBadge(roomMode)));
+      // v2 joined before the host's hello: the mode was `anonymous` until now; a named room wants the proof.
+      void attachIdentity();
     }
     hand.hidden = isHost || speaking || self.approved;
     setLabel(hand, self.handRaised ? t.lowerHand : t.raiseHand);

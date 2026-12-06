@@ -19,7 +19,7 @@ import { DEFAULT_CONNECT_TIMEOUTS, connectVerdict, type ConnectTimeouts } from '
 import { IdentityVerifier, type IdentityProof, type VerifiedIdentity } from './identity';
 import { Mixer } from './mixer';
 import { RelayPool, type RelayStatus } from './relays';
-import { SIGNAL_KIND, decryptSignal, encryptSignal, pairKey, stricterMode, type RoomKeys, type RoomMode } from './room';
+import { HostPin, SIGNAL_KIND, decryptSignal, encryptSignal, pairKey, stricterMode, type RoomKeys, type RoomLink, type RoomMode } from './room';
 import {
   EventDeduper,
   MAX_PEOPLE,
@@ -146,11 +146,11 @@ export interface SelfView {
   handRaised: boolean;
   /** what the host says about the room (listeners only learn it from the host hello) */
   listenerCount: number;
-  /** the room mode: from the link, or the stricter one if the host's hello says otherwise */
+  /** the room mode: v1 link: from the link, or the stricter one if the host's hello says otherwise; v2: from the host's hello */
   mode: RoomMode;
   /** after Start speaking: connecting → live (host link up) or trouble (not after 20 s) */
   stage: StageState;
-  /** the room name ('' = none): from the link, replaced by the host's hello */
+  /** the room name ('' = none): from the link (v1) or the join screen, replaced by the host's hello */
   roomName: string;
 }
 
@@ -168,15 +168,23 @@ export interface FeedStats {
 
 export interface CallOptions {
   keys: RoomKeys;
-  hostPubkey: string;
+  /** the invite link: names the host (v1: its pubkey; v2: its fingerprint) */
+  link: RoomLink;
+  /** the host pubkey if already known (we are the host, or the join screen pinned it from a matching hello) */
+  hostPubkey?: string;
   /** our per-call secret key; generated if absent */
   secretKey?: Uint8Array;
   profile: Profile;
   /** 'host' (pinned key) or 'listener'; nobody starts as speaker */
   role: 'host' | 'listener';
-  /** from the link (listeners) or the create screen (host); fixed for the room */
+  /**
+   * from the create screen (host), the link (v1) or the host hello seen on the
+   * join screen (v2); fixed for the room. A v2 joiner that has not seen the
+   * hello yet passes `anonymous` (nothing about us goes out before the host
+   * is pinned, and its hello then sets the mode).
+   */
   mode: RoomMode;
-  /** from the link (listeners) or the create screen (host); the host's hello wins */
+  /** as `mode`; the host's hello wins */
   roomName?: string;
   /** local-only label for a listener who has sent no name, from the first 4 hex of its pubkey */
   anonymousLabel?: (tag: string) => string;
@@ -287,6 +295,8 @@ export class Call {
   private lastSpeakingSent = 0;
   private mode: RoomMode;
   private roomName: string;
+  /** the host's pubkey: from a v1 link, or the first hello matching a v2 link's fingerprint */
+  private hostPin: HostPin;
   /** anonymous room: we have chatted or raised a hand, so the host may know our name */
   private revealed = false;
   /** when the current "Start speaking" attempt began (or the host link dropped) */
@@ -326,7 +336,8 @@ export class Call {
     this.roomName = opts.roomName ?? '';
     this.identity = opts.identity ?? null;
     this.localStream = opts.localStream;
-    this.roster = new Roster(opts.hostPubkey);
+    this.hostPin = new HostPin(opts.link, opts.hostPubkey);
+    this.roster = new Roster(this.hostPin.pubkey);
     if (this.claim === 'host') {
       if (!opts.audioCtx) throw new Error('the host needs an AudioContext to mix the listener feed');
       this.mixer = new Mixer(opts.audioCtx);
@@ -367,7 +378,7 @@ export class Call {
 
   /** Our effective role: speaker needs the host's approval and our own mic. */
   get role(): Role {
-    return effectiveRole(this.claim, this.pubkey, this.opts.hostPubkey, this.roster);
+    return effectiveRole(this.claim, this.pubkey, this.hostPin.pubkey, this.roster);
   }
 
   get isHost(): boolean {
@@ -389,7 +400,7 @@ export class Call {
 
   /** Our mesh link to the host is connected, so our audio reaches the host (and its mix). */
   private hostLinkUp(): boolean {
-    const h = this.peers.get(this.opts.hostPubkey);
+    const h = this.peers.get(this.hostPin.pubkey ?? '');
     return !!h && h.link === 'mesh' && h.state === 'connected';
   }
 
@@ -537,8 +548,9 @@ export class Call {
       });
     } else if (role === 'speaker') {
       this.send({ type: 'hello', role, ...extra });
-    } else {
-      this.send({ type: 'hello', role, to: this.opts.hostPubkey, hand: this.handRaised, ...extra });
+    } else if (this.hostPin.pubkey) {
+      // Listeners talk to the host only; with a v2 link they wait for the host's hello (its fingerprint pins it).
+      this.send({ type: 'hello', role, to: this.hostPin.pubkey, hand: this.handRaised, ...extra });
     }
   }
 
@@ -655,6 +667,8 @@ export class Call {
     } else if (m.type === 'offer' || m.type === 'answer' || m.type === 'ice') {
       return; // v2 only accepts sealed SDP/ICE
     }
+    // v2 link: the first signed host hello whose key matches the fingerprint pins the host.
+    if (this.hostPin.offer(m)) this.roster.hostPubkey = m.from;
     if (m.identity) this.checkIdentity(m.from, m);
     this.handle(m, ev.id).catch((e) => console.warn('signal error', m.type, e));
   }
@@ -677,15 +691,15 @@ export class Call {
         return;
     }
     // Host hellos carry the roster; apply it before working out roles.
-    if (m.type === 'hello' && m.from === this.opts.hostPubkey) {
+    if (m.type === 'hello' && m.from === this.hostPin.pubkey) {
       if (m.listeners !== undefined) this.hostListenerCount = m.listeners;
-      // The link and the host should agree; if not, the stricter mode wins.
-      if (m.mode !== undefined) this.mode = stricterMode(this.mode, m.mode);
+      // v1: the link and the host should agree; if not, the stricter mode wins. v2: the link has no mode, the hello says it.
+      if (m.mode !== undefined) this.mode = this.opts.link.v === 1 ? stricterMode(this.mode, m.mode) : m.mode;
       if (m.live !== undefined) this.hostLive = new Set(m.live);
-      // The host's signed hello is the authority on the room name (the link could have been edited).
+      // The host's signed hello is the authority on the room name (a v1 link could have been edited).
       if (m.roomName !== undefined) this.roomName = m.roomName;
       if (m.people !== undefined && this.mode === 'named-everyone') this.onPeople(m.people);
-      const bg = hostBgAnnounce(m, this.opts.hostPubkey);
+      const bg = hostBgAnnounce(m, m.from);
       if (bg !== undefined) this.onBgAnnounce(bg);
       if (this.roster.apply(m)) this.onRosterChanged();
       else this.emitSelf();
@@ -768,14 +782,14 @@ export class Call {
       bytesSent: 0,
       bytesSentAt: 0,
     };
-    peer.role = effectiveRole(peer.claim, peer.pubkey, this.opts.hostPubkey, this.roster);
+    peer.role = effectiveRole(peer.claim, peer.pubkey, this.hostPin.pubkey, this.roster);
     this.peers.set(m.from, peer);
     this.updateLink(peer);
     return peer;
   }
 
   private refreshRole(peer: Peer) {
-    const role = effectiveRole(peer.claim, peer.pubkey, this.opts.hostPubkey, this.roster);
+    const role = effectiveRole(peer.claim, peer.pubkey, this.hostPin.pubkey, this.roster);
     if (role === peer.role) return;
     peer.role = role;
     if (role !== 'listener') this.hands.delete(peer.pubkey);
@@ -855,7 +869,8 @@ export class Call {
     if (this.role !== 'listener' || this.roster.has(this.pubkey)) return;
     this.handRaised = raised;
     if (raised) this.reveal();
-    this.send({ type: raised ? 'raise' : 'lower', to: this.opts.hostPubkey });
+    // v2 link, host not pinned yet: our first hello to the host carries the hand.
+    if (this.hostPin.pubkey) this.send({ type: raised ? 'raise' : 'lower', to: this.hostPin.pubkey });
     this.emitSelf();
   }
 
@@ -902,7 +917,7 @@ export class Call {
       }
       if (peer && peer.role === 'listener') this.setHand(peer, m.type === 'raise');
       else if (!peer && m.type === 'raise') this.setHand({ pubkey: m.from, profile: m.profile ?? null } as Peer, true);
-    } else if (m.from === this.opts.hostPubkey && m.type === 'lower' && this.handRaised) {
+    } else if (m.from === this.hostPin.pubkey && m.type === 'lower' && this.handRaised) {
       // The host dismissed our hand.
       this.handRaised = false;
       this.emitSelf();
@@ -943,7 +958,7 @@ export class Call {
     }
     if (!lim.take()) return;
     const peer = this.peers.get(m.from);
-    const role = peer?.role ?? effectiveRole(undefined, m.from, this.opts.hostPubkey, this.roster);
+    const role = peer?.role ?? effectiveRole(undefined, m.from, this.hostPin.pubkey, this.roster);
     if (peer && !peer.profile) {
       // An anonymous listener has chatted: from now on it is named.
       peer.profile = m.profile!;
@@ -1022,7 +1037,7 @@ export class Call {
     }
     // The room background goes over its own reliable channel on links with the
     // host; the offerer opens it so it is part of the first offer.
-    const withHost = this.isHost || peer.pubkey === this.opts.hostPubkey;
+    const withHost = this.isHost || peer.pubkey === this.hostPin.pubkey;
     if (withHost && offersFirst(link, this.role, this.pubkey, peer.pubkey)) this.attachBgDc(peer, pc.createDataChannel(BG_CHANNEL, { ordered: true }));
     pc.ondatachannel = (e) => {
       if (e.channel.label === BG_CHANNEL) this.attachBgDc(peer, e.channel);
@@ -1076,11 +1091,11 @@ export class Call {
           peer.attemptStart = Date.now();
           peer.retried = false;
           // Our audio no longer reaches the host: back to "Connecting…" with a fresh clock.
-          if (peer.pubkey === this.opts.hostPubkey && link === 'mesh' && this.claim === 'speaker') this.armStageTimer();
+          if (peer.pubkey === this.hostPin.pubkey && link === 'mesh' && this.claim === 'speaker') this.armStageTimer();
         }
       }
       if (link === 'mesh') {
-        if (peer.pubkey === this.opts.hostPubkey) this.emitSelf();
+        if (peer.pubkey === this.hostPin.pubkey) this.emitSelf();
         // Host: tell listeners quickly when a speaker's audio starts or stops reaching us.
         if (this.isHost) this.helloSoon();
       }
@@ -1103,7 +1118,7 @@ export class Call {
    * signed hello announced.
    */
   private attachBgDc(peer: Peer, dc: RTCDataChannel) {
-    if (!this.isHost && peer.pubkey !== this.opts.hostPubkey) {
+    if (!this.isHost && peer.pubkey !== this.hostPin.pubkey) {
       dc.close();
       return;
     }
@@ -1198,7 +1213,7 @@ export class Call {
   private requestBg(now: boolean) {
     const want = this.bgAnnounce;
     if (this.isHost || !want || this.bgCache.has(want.hash)) return;
-    const dc = this.peers.get(this.opts.hostPubkey)?.bgDc;
+    const dc = this.peers.get(this.hostPin.pubkey ?? '')?.bgDc;
     if (!dc || dc.readyState !== 'open') return;
     const t = Date.now();
     if (!now && t - this.bgLastWant < BG_WANT_EVERY_MS) return;

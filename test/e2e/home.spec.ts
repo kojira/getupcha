@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { formatRoomFragment, newRoomSecret } from '../../src/room';
+import { formatRoomFragment, hostFingerprint, newRoomSecret } from '../../src/room';
 import { startTestRelay, type TestRelay } from './relay';
 
 // The app mark (Home) in every top bar, and the "ended or not started yet" state for listeners.
@@ -45,8 +45,8 @@ async function expectLogoTopLeft(page: Page) {
 
 /** A room link whose host never shows up. */
 function orphanLink() {
-  const hostPubkey = getPublicKey(generateSecretKey());
-  return './#' + formatRoomFragment({ secret: newRoomSecret(), hostPubkey, mode: 'named-host' });
+  const hostFp = hostFingerprint(getPublicKey(generateSecretKey()));
+  return './#' + formatRoomFragment({ v: 2, secret: newRoomSecret(), hostFp });
 }
 
 test('the logo on the start screen with a room link goes to the top (create mode, no hash)', async ({ browser }) => {

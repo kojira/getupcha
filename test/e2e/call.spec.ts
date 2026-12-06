@@ -55,8 +55,8 @@ test('broadcast: host + 1 speaker + 3 listeners, raise hand, chat, forged approv
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();
   const invite = host.url();
-  // Default mode: named, host-only names (the v2 behaviour).
-  expect(invite).toMatch(/#[A-Za-z0-9_-]{43}\.[0-9a-f]{64}\.m=n-h$/);
+  // A short (v2) link: the secret and the host-key fingerprint, nothing else.
+  expect(new URL(invite).hash).toMatch(/^#[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{12}$/);
 
   const sam = await openPage(browser, 'Sam', invite);
   const l1 = await openPage(browser, 'Lia', invite);
@@ -96,6 +96,7 @@ test('broadcast: host + 1 speaker + 3 listeners, raise hand, chat, forged approv
   const lia = await pubkeyOf(l1);
   const link = parseRoomFragment(new URL(invite).hash)!;
   const keys = await deriveRoomKeys(link.secret);
+  const hostPk = await pubkeyOf(host);
   const forge = (sk: Uint8Array) => {
     const from = getPublicKey(sk);
     const m = { v: 1, type: 'approve', from, to: lia, profile: { name: 'Hana' }, ts: Date.now() };
@@ -115,7 +116,7 @@ test('broadcast: host + 1 speaker + 3 listeners, raise hand, chat, forged approv
         tags: [['t', keys.tag]],
         content: encryptSignal(
           keys.key,
-          JSON.stringify({ v: 1, type: 'hello', from: link.hostPubkey, role: 'host', speakers: [lia], profile: { name: 'Hana' }, ts: Date.now() }),
+          JSON.stringify({ v: 1, type: 'hello', from: hostPk, role: 'host', speakers: [lia], profile: { name: 'Hana' }, ts: Date.now() }),
         ),
       },
       mallory,
@@ -232,7 +233,6 @@ async function startRoom(browser: Browser, name: string, mode: 'named-host' | 'n
 
 test('anonymous room: the host sees only a count until a listener chats', async ({ browser }) => {
   const { host, invite } = await startRoom(browser, 'Ana', 'anonymous');
-  expect(invite).toMatch(/\.m=a$/);
   const names = ['Bo', 'Cy', 'Di'];
   const pages: Page[] = [];
   for (const n of names) {
@@ -268,7 +268,6 @@ test('anonymous room: the host sees only a count until a listener chats', async 
 
 test('named/everyone room: listeners see who is listening and "X joined"', async ({ browser }) => {
   const { host, invite } = await startRoom(browser, 'Eve', 'named-everyone');
-  expect(invite).toMatch(/\.m=n-e$/);
   const fay = await openPage(browser, 'Fay', invite);
   await expect(fay.locator('#mode-info')).toHaveAttribute('data-mode', 'named-everyone');
   await fay.click('#go');
@@ -367,7 +366,7 @@ test('approve puts the person on stage at once: invited → Connecting… → li
   await expect(maxTile).toHaveAttribute('data-stage', 'live');
 });
 
-test('room name: in the link, shown before joining and as the title; the host hello wins over an edited link', async ({ browser }) => {
+test('room name: from the host hello (not in the short link), shown before joining and as the title', async ({ browser }) => {
   const host = await openPage(browser, 'Ren');
   // No name: the default title.
   await expect(host.locator('#room-title')).toHaveText(/^(GetupCha!|ゲラっちゃ！)$/);
@@ -375,25 +374,16 @@ test('room name: in the link, shown before joining and as the title; the host he
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();
   const invite = host.url();
-  expect(invite).toMatch(/\.m=n-h\.n=[A-Za-z0-9_-]+$/);
+  expect(new URL(invite).hash).toMatch(/^#[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{12}$/);
   await expect(host.locator('#room-title')).toHaveText('金曜夜 <b>talk</b>');
   expect(await host.title()).toContain('金曜夜 <b>talk</b>');
 
   // The join screen shows it before joining (as text, never HTML).
   const sue = await openPage(browser, 'Sue', invite);
-  await expect(sue.locator('#room-title')).toHaveText('金曜夜 <b>talk</b>');
+  await expect(sue.locator('#room-title')).toHaveText('金曜夜 <b>talk</b>', { timeout: 20_000 });
   expect(await sue.locator('#room-title b').count()).toBe(0);
   expect(await sue.title()).toContain('金曜夜');
-
-  // Someone edits the name in the link: after joining, the host's signed hello wins.
-  const forged = invite.replace(/\.n=[A-Za-z0-9_-]+$/, '.n=' + Buffer.from('Fake room').toString('base64url'));
-  const tim = await openPage(browser, 'Tim', forged);
-  await expect(tim.locator('#room-title')).toHaveText('Fake room');
-  await tim.click('#go');
-  await expect(tim.locator('#room-title')).toHaveText('金曜夜 <b>talk</b>', { timeout: 20_000 });
-  expect(await tim.title()).toContain('金曜夜');
-
-  // Old links without a name: the default title.
-  const old = await openPage(browser, 'Uma', invite.replace(/\.m=n-h\.n=.*$/, ''));
-  await expect(old.locator('#room-title')).toHaveText(/^(GetupCha!|ゲラっちゃ！)$/);
+  await sue.click('#go');
+  await expect(sue.locator('#room-title')).toHaveText('金曜夜 <b>talk</b>');
+  // (Old v1 links with a name, and an edited one: see links.spec.ts.)
 });
