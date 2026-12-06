@@ -1,8 +1,8 @@
 {
-  "client_id": "https://kojira.github.io/getupcha/client-metadata.json",
+  "client_id": "https://getupchat.app/client-metadata.json",
   "client_name": "getupcha",
-  "client_uri": "https://kojira.github.io/getupcha/",
-  "redirect_uris": ["https://kojira.github.io/getupcha/"],
+  "client_uri": "https://getupchat.app/",
+  "redirect_uris": ["https://getupchat.app/"],
   "scope": "atproto repo:io.github.kojira.getupcha.binding",
   "grant_types": ["authorization_code", "refresh_token"],
   "response_types": ["code"],

@@ -202,7 +202,7 @@ In a room it first asks (the M3 confirm dialog, "Leave and go to the top
 page?") and then does the normal leave. `public/favicon.svg`,
 `apple-touch-icon.png` (180) and `icon-192/512.png` are rendered from the same
 SVG by `scripts/render-icons.mjs` (Playwright chromium, not shipped); a minimal
-`manifest.webmanifest` lists them (start_url `/getupcha/`, standalone).
+`manifest.webmanifest` lists them (start_url `/`, standalone).
 
 **Ended broadcasts.** Listeners and speakers (not the host) see "This
 broadcast has ended or hasn't started yet" with **Back to top** (filled) and
@@ -354,7 +354,7 @@ shows the short npub next to the typed name.
 
 **Bluesky (atproto OAuth from the browser).** `@atproto/oauth-client-browser`
 (PKCE + DPoP, tokens in the browser's IndexedDB). `client_id` =
-`https://kojira.github.io/getupcha/client-metadata.json` (static file in
+`https://getupchat.app/client-metadata.json` (static file in
 `public/`, served by Pages as `application/json`), `redirect_uris` = the app
 URL, `application_type: web`, `dpop_bound_access_tokens: true`,
 `token_endpoint_auth_method: none`, scope

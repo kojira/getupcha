@@ -25,8 +25,8 @@ const JOIN_AS_KEY = 'getupcha:join-as';
 /** sessionStorage: the room link (#fragment) while we are away at the Bluesky login page. */
 const RETURN_KEY = 'getupcha:oauth-return';
 
-export const CLIENT_ID = 'https://kojira.github.io/getupcha/client-metadata.json';
-export const APP_URL = 'https://kojira.github.io/getupcha/';
+export const CLIENT_ID = 'https://getupchat.app/client-metadata.json';
+export const APP_URL = 'https://getupchat.app/';
 /** Narrowest scope that lets us write our one record: our collection only. */
 export const BLUESKY_SCOPE = `atproto repo:${BLUESKY_BINDING_COLLECTION}`;
 

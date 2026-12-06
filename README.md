@@ -3,7 +3,7 @@
 Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
 10–30 listeners, text chat and raise hand — with no servers of our own.
 
-- **Try it:** https://kojira.github.io/getupcha/
+- **Try it:** https://getupchat.app/
 - Signalling goes over Nostr relays as encrypted, ephemeral events (defaults:
   `wss://r.kojira.io`, `wss://x.kojira.io`, `wss://n.kojira.io`; change them in
   Settings; NIP-42 AUTH is answered with the throwaway call key). Media
@@ -131,7 +131,7 @@ people on stage only.
 
 ```sh
 npm install
-npm run dev        # http://localhost:5173/getupcha/
+npm run dev        # http://localhost:5173/
 npm test           # unit tests (vitest)
 npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), clear view (button, tap vs scroll, unread badge), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
