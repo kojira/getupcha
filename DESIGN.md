@@ -469,7 +469,8 @@ reveals the **viewer's** IP address to the image host.
 - **Third-party fetches (the only non-relay network calls of the app)**:
   plc.directory (or the did:web host), the user's PDS and public.api.bsky.app
   when someone in the room uses Bluesky; the account's image host for icons;
-  and, for the Bluesky user only, the OAuth server. They see the **viewer's
+  for the Bluesky user only, the OAuth server; and, for a tip, the receiver's
+  Lightning wallet provider (see "Lightning tips"). They see the **viewer's
   IP address** and which DID/handle is looked up (not the room).
 - Residual for Bluesky: the record's **existence and time** are public (the
   repo/firehose shows that this DID used getupcha around then), even though
@@ -484,12 +485,13 @@ reveals the **viewer's** IP address to the image host.
   NIP-44(roomKey, JSON message):
   `{ v:1, type, from, to?, profile: {name}, identity?, role?, ts, … }`
   with `type` one of `hello`, `offer`, `answer`, `ice`, `bye`, `chat`,
-  `raise`, `lower`, `approve`, `revoke`. Extra fields: `link: "mesh"|"feed"`
+  `raise`, `lower`, `approve`, `revoke`, `tip`. Extra fields: `link: "mesh"|"feed"`
   (offer/answer/ice), `sealed` (see below), `text` (chat), `speakers` and
   `listeners` (host hello), `hand` (listener hello), `retry` (hello: please
   rebuild our link), `mode`, `live`, `people` (host hello, v2.1), `roomName`
-(host hello, v2.3), `bg` (host hello, v5: the room background announce; v7 adds `fit`, `pos`, `scrim`, `fill`; v8 adds `tile`). `profile`
-  is optional since v2.1 (see the room visibility mode); chat must have it.
+(host hello, v2.3), `bg` (host hello, v5: the room background announce; v7 adds `fit`, `pos`, `scrim`, `fill`; v8 adds `tile`), `tipTo` (host hello, v13) and
+  the `tip` type with `tip: {sats, zap?, comment?}` (v13, see "Lightning tips"). `profile`
+  is optional since v2.1 (see the room visibility mode); chat and tip must have it.
 - `from` must equal the event `pubkey` (the event is signed by that key), and
   the event signature is verified. Messages with `to` set to someone else are
   ignored — except `approve`/`revoke`, where `to` names the subject and
@@ -726,6 +728,88 @@ drops the ones not for it after decrypting. Fine for 30; it grows with N.
   to `tiles` (the normal stage tile) and back. Clear view leaves only the video
   and the eye button. Audio-only rooms are unchanged.
 
+## Lightning tips (v13)
+
+Listeners and speakers can send the host a tip in sats. **No servers of our
+own and no new relays**: the payer's browser talks to the receiver's wallet
+provider (its LNURL-pay server) directly, and zap receipts are read from the
+room relays only. `src/tips.ts` (LNURL, zap requests, receipt checks),
+`Call.setTipTarget` / `sendTip`, the ⚡ sheet in `src/main.ts`.
+
+- **Receiving (host opt-in, off by default).** The host's ⚡ button (next to
+  the chat input) opens 「投げ銭（Lightning）」 with a switch 「投げ銭を受け付ける」.
+  - A host logged in with **Nostr** is offered the `lud16` (else `lud06`)
+    of its own kind 0, read from the room relays and signature-checked
+    (`profileLightning`); zaps then go to the account's pubkey.
+  - **Any host** (guest, Bluesky, or Nostr with another wallet) can type a
+    Lightning address (`name@domain`, or a bech32 `lnurl1…`); it is
+    remembered on the device (`getupcha:tip-address`), but tips stay off
+    until switched on in each room. Without a Nostr login, zaps go to the
+    host's throwaway call key.
+  - Turning it on fetches the host's own LNURL-pay endpoint (LUD-16
+    `https://<domain>/.well-known/lnurlp/<name>`, or the LUD-06 URL). If it
+    says `allowsNostr` with a `nostrPubkey`, tips are **zaps** (NIP-57) and
+    that key is the **zapper**; otherwise plain LNURL-pay.
+  - The host's signed hello carries `tipTo: {ln, p, zapper?} | null`
+    (`parseTipTarget`; only the pinned host's hello counts), so everyone gets
+    the address **peer to peer through the room**, not from any server.
+- **Paying.** ⚡ appears for listeners and speakers while the host's hello has
+  a `tipTo`. The sheet has 100 / 500 / 1,000 / 5,000 sats (one tap), another
+  amount, and an optional comment (≤ 100 code points, **public** in a zap
+  receipt). `prepareTip`:
+  1. GET the LNURL-pay endpoint (CORS is the wallet provider's; a network or
+     CORS failure, an `ERROR` reply, an amount outside
+     `minSendable`…`maxSendable` each get a clear toast);
+  2. zap (the server's `nostrPubkey` equals the announced zapper): build the
+     **zap request** (kind 9734) with only the tags NIP-57 needs —
+     `relays` (the room relays), `amount` (msat), `lnurl`, `p` — and the
+     comment as content. **No room link, tag, secret or call key.** It is
+     signed by the tipper's Nostr login (NIP-07 / NIP-46, `sign_event:9734`
+     is now in the nostrconnect permissions); without one, or if the signer
+     refuses, by a fresh **throwaway key** (an anonymous zap). Plain
+     LNURL-pay sends the comment (LUD-12) instead;
+  3. GET the callback with `amount` (and `nostr` + `lnurl` for a zap) and
+     check the returned BOLT 11 **before paying**: mainnet `lnbc`, the exact
+     amount, and the description hash = SHA-256 of the zap request (zap) or
+     of the metadata (plain). A mismatch is refused ("nothing was paid").
+  Then pay: **WebLN** (`window.webln.enable()` + `sendPayment`) when present,
+  one tap; otherwise (or if WebLN fails) the invoice as a QR (the same
+  `qrcode-generator` as the nostrconnect QR; `LIGHTNING:<INVOICE>` in upper
+  case, alphanumeric mode) with **Copy** and **Open in wallet**
+  (`lightning:` link). NWC is not done.
+- **Showing.** A factual chat line for everyone, 「⚡ ゆうと が 1,000 sats
+  送りました」 / "⚡ yuto sent 1,000 sats" (plus the comment), no thank-you text.
+  The payer's client sends a signed room message `tip {sats, zap?, comment?}`
+  (named like chat, same send limit and flood guard; in an anonymous room it
+  reveals the name like a chat line).
+  - **Zap**: the message names the zap request id and goes out before paying;
+    nobody shows it yet. While the host's `tipTo` has a zapper, every client
+    keeps a subscription on the room relays for
+    `kinds [9735] #p [p] since now-10 min` (`RelayPool.subscribe`, re-sent
+    after reconnects, closed on leave). A receipt counts only if
+    (`validateZapReceipt`, NIP-57 appendix F) it is signed by the zapper, its
+    `p` is the recipient, SHA-256 of its `description` (the zap request) is
+    the bolt11's description hash, the zap request is a valid signed kind
+    9734 to the same `p`, and its `amount` equals the bolt11 amount. The line
+    appears, marked confirmed, when the receipt and the announcement with
+    the same id and amount are both here (either order, 15 min window; each
+    zap once).
+  - **Plain LNURL-pay**: after WebLN succeeds, or when the payer taps
+    「支払いました」 under the QR, the message goes out without `zap` and
+    everyone shows it as the **payer's claim**: a muted line with an
+    「未確認」/"unconfirmed" chip.
+  - The host's tip sheet shows a **running total** for the room
+    (confirmed sats, and unconfirmed claims apart).
+- **Privacy.** A **zap receipt is public** on the room relays (and wherever
+  the wallet provider also sends it): it shows the recipient (`p`), the
+  amount, the comment and the zap request's signer (the tipper's Nostr
+  account, or a throwaway key), but nothing that names the room. The host's
+  Lightning address goes to everyone in the room. Paying contacts the
+  receiver's wallet provider, which sees the payer's IP address; WebLN or
+  the wallet app pays the invoice. Plain LNURL-pay lines are not verified by
+  anyone (a modified client could claim a tip it did not pay); zaps trust
+  the receiver's wallet provider to sign receipts only for paid invoices.
+
 ## Upload (host direct fan-out)
 
 Opus at ≤ 40 kbps per listener: measured in the E2E test (4 listeners, fake
@@ -747,7 +831,10 @@ IP is visible to the host only. Speaking: also to the other speakers."
 - Listeners: only the host's feed link; SDP/ICE sealed to the host.
 - Speakers: mesh links with the host and the other speakers.
 - Chat is visible to everyone with the link (room key). So is the room
-  background the host picks (sent directly from the host's browser). Listener names
+  background the host picks (sent directly from the host's browser), and the
+  host's Lightning address when it accepts tips. **Zap receipts are public on
+  the relays** (recipient, amount, comment, the tipper's Nostr key or a
+  throwaway one; no room data). Listener names
   reach the host only (sealed), or everyone in a Named/everyone room, or
   nobody until they post in an anonymous room. Hands go to the host only.
 
@@ -813,6 +900,8 @@ modes, speaker "connecting" feedback.
 - `src/identity.ts` – identity proofs and their verification;
   `src/login.ts` – Nostr (NIP-07/NIP-46) and Bluesky (OAuth) logins.
 - `public/client-metadata.json` – the Bluesky OAuth client metadata.
+- `src/tips.ts` – Lightning tips: LNURL-pay, NIP-57 zap requests, BOLT 11
+  amount/description hash, zap receipt checks.
 - `src/logo.ts` – the app mark (top bar, favicon/app icons via `scripts/render-icons.mjs`).
 - `src/main.ts`, `src/i18n.ts`, `src/icons.ts` + `src/icon-paths.ts` (Material Symbols), `src/style.css` – UI.
 - `test/unit/*` (vitest), `test/e2e/*` (Playwright + in-process relay in

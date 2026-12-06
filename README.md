@@ -81,6 +81,28 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
    "You're on stage". After about 20 s without a connection it says "Having
    trouble connecting" with **Retry**. **Back to listening** leaves the stage.
 
+**Lightning tips (optional)**
+
+The host can accept tips in sats: press **⚡** next to the chat input and
+switch on **Accept tips**. Logged in with Nostr, the Lightning address
+(`lud16`) of your Nostr profile is offered; anyone can type a Lightning
+address instead (`name@your-wallet`). Tips are off until you switch them on
+in each room. Listeners and speakers then see **⚡**: pick 100 / 500 / 1,000 /
+5,000 sats or another amount, add a comment if you like, and pay with a
+WebLN wallet (one tap, e.g. the Alby extension) or by scanning the invoice QR
+with any Lightning wallet. Guests can tip too.
+
+The chat shows a plain line for everyone, "⚡ yuto sent 1,000 sats". If the
+host's wallet supports **zaps** (NIP-57), the line appears once the zap
+receipt reaches the room relays (confirmed); otherwise it is the sender's own
+word and marked **unconfirmed**. The host's ⚡ sheet shows the total.
+
+No servers of ours: your browser asks the host's wallet provider for the
+invoice directly (it sees your IP address). **Zap receipts are public on the
+relays**: the amount, the comment and the tipper's Nostr account (or, without
+a Nostr login, a throwaway key) — never the room link. Details: DESIGN.md,
+"Lightning tips".
+
 **Clear view**
 
 Press the **eye** button in the bottom bar (or **h** on a keyboard), or tap
@@ -142,7 +164,7 @@ camera. Video adds upload for the host: about 400 kbps per listener, at most
 npm install
 npm run dev        # http://localhost:5173/
 npm test           # unit tests (vitest)
-npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), short and old links and the room info before joining, clear view (button, tap vs scroll, unread badge), video broadcast (host video to listeners, full screen vs tiles, camera switch), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), short and old links and the room info before joining, clear view (button, tap vs scroll, unread badge), video broadcast (host video to listeners, full screen vs tiles, camera switch), Lightning tips (mocked LNURL server, fake WebLN, zap receipt on the local relay), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run build      # -> dist/
 node scripts/render-icons.mjs  # re-render favicon/app icons from src/logo.ts
 ```
