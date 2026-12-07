@@ -66,6 +66,7 @@ test('the service worker registers, controls the page and precaches only the app
   expect(info.cached).toContain('/');
   expect(info.cached).toContain('/manifest.webmanifest');
   expect(info.cached).toContain('/icon-192.png');
+  expect(info.cached).toContain('/sample/host.jpg');
   expect(info.cached.some((p) => /^\/assets\/index-.*\.js$/.test(p))).toBe(true);
   expect(info.cached).not.toContain('/client-metadata.json');
   expect(info.cached).not.toContain('/og.png');

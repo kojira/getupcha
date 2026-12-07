@@ -13,13 +13,15 @@ const SHELL_PUBLIC = new Set(['index.html', 'manifest.webmanifest', 'favicon.svg
 /**
  * The URL paths to precache, from the output files (paths relative to the
  * output dir, '/'-separated): index.html (as '/'), the built JS/CSS under
- * assets/, the icons and the manifest. Sorted, so the list is stable.
+ * assets/, the icons, the manifest and the top screen's sample photos
+ * (sample/*.jpg; the fonts are not: the page falls back to the system font
+ * offline). Sorted, so the list is stable.
  */
 export function precachePaths(files: readonly string[]): string[] {
   const out: string[] = [];
   for (const f of files) {
     if (f === 'index.html') out.push('/');
-    else if (SHELL_PUBLIC.has(f) || /^assets\/[^/]+\.(js|css)$/.test(f)) out.push('/' + f);
+    else if (SHELL_PUBLIC.has(f) || /^assets\/[^/]+\.(js|css)$/.test(f) || /^sample\/[^/]+\.jpg$/.test(f)) out.push('/' + f);
   }
   return out.sort();
 }

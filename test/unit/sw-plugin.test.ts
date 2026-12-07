@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { precachePaths, serviceWorkerSource, shellVersion } from '../../scripts/sw-plugin';
 
 describe('precachePaths (service worker asset list)', () => {
-  it('takes index.html as /, the built JS/CSS, the icons and the manifest, sorted', () => {
+  it('takes index.html as /, the built JS/CSS, the icons, the manifest and the sample photos, sorted', () => {
     const files = [
       'index.html',
       'assets/index-abc.js',
@@ -19,6 +19,9 @@ describe('precachePaths (service worker asset list)', () => {
       'sw.js',
       'assets/photo-999.png',
       'assets/nested/x.js',
+      'sample/host.jpg',
+      'sample/nested/y.jpg',
+      'assets/noto-sans-jp-0-wght-normal-abc.woff2',
     ];
     expect(precachePaths(files)).toEqual([
       '/',
@@ -30,6 +33,7 @@ describe('precachePaths (service worker asset list)', () => {
       '/icon-192.png',
       '/icon-512.png',
       '/manifest.webmanifest',
+      '/sample/host.jpg',
     ]);
   });
   it('never lists client-metadata.json, sw.js or the OG image', () => {
