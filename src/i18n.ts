@@ -216,6 +216,17 @@ const en = {
   tipTotal: (sats: number, unconfirmed: number) =>
     `Received ${sats.toLocaleString('en-US')} sats${unconfirmed ? ` (+${unconfirmed.toLocaleString('en-US')} unconfirmed)` : ''}`,
   tipHostNote: 'Your address goes to everyone in the room in your signed hello (peer to peer). Zap receipts are public on the relays.',
+  install: 'Install the app',
+  iosInstallHint: 'Install: tap Share, then “Add to Home Screen”.',
+  iosInstallDismiss: 'Close the install hint',
+  pasteLink: 'Room link',
+  pastePlaceholder: 'Paste a room link',
+  pasteFromClipboard: 'Paste from the clipboard',
+  joinPasted: 'Open the room link',
+  updateAvailable: 'Update available',
+  updateReload: 'Reload',
+  otherRoomLink: 'Got a link to another room',
+  otherRoomJoin: 'Join',
 };
 
 const ja: typeof en = {
@@ -434,6 +445,17 @@ const ja: typeof en = {
   tipTotal: (sats: number, unconfirmed: number) =>
     `受け取り ${sats.toLocaleString('ja-JP')} sats${unconfirmed ? `（ほかに未確認 ${unconfirmed.toLocaleString('ja-JP')} sats）` : ''}`,
   tipHostNote: 'アドレスは署名付きの hello でルームの全員に直接届きます（サーバーは通りません）。Zap のレシートはリレー上で公開されます。',
+  install: 'アプリをインストール',
+  iosInstallHint: 'インストール：共有ボタン →「ホーム画面に追加」',
+  iosInstallDismiss: 'インストールの案内を閉じる',
+  pasteLink: 'ルームのリンク',
+  pastePlaceholder: 'ルームのリンクを貼り付け',
+  pasteFromClipboard: 'クリップボードから貼り付け',
+  joinPasted: 'リンクのルームを開く',
+  updateAvailable: '更新があります',
+  updateReload: '再読み込み',
+  otherRoomLink: '別の部屋のリンクを受け取りました',
+  otherRoomJoin: '参加',
 };
 
 export type Strings = typeof en;

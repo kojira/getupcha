@@ -4,6 +4,8 @@ const PORT = 5179;
 
 export default defineConfig({
   testDir: 'test/e2e',
+  // Production-build tests (service worker): playwright.pwa.config.ts.
+  testIgnore: ['**/*.preview.spec.ts', '**/shots-v14.local.spec.ts'],
   timeout: 90_000,
   use: {
     baseURL: `http://127.0.0.1:${PORT}/`,

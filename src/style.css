@@ -37,6 +37,7 @@
   --md-outline-variant: #49454f;
   --md-inverse-surface: #e6e0e9;
   --md-inverse-on-surface: #322f35;
+  --md-inverse-primary: #6750a4;
   --md-scrim: rgba(0, 0, 0, 0.5);
   /* over the room background image: the scrim colour (its opacity is the host's choice, see .room-bg) and the chat tint */
   --room-bg-scrim: rgb(20, 18, 24);
@@ -77,6 +78,7 @@
   --md-outline-variant: #cac4d0;
   --md-inverse-surface: #322f35;
   --md-inverse-on-surface: #f5eff7;
+  --md-inverse-primary: #d0bcff;
   --md-scrim: rgba(0, 0, 0, 0.32);
   --room-bg-scrim: rgb(254, 247, 255);
   --room-bg-scrim-light: 0.25;
@@ -187,6 +189,11 @@ button.chip.count span { min-width: 1ch; text-align: left; }
   border-radius: var(--shape-sm); box-shadow: var(--elev-3); font-size: 0.875rem; line-height: 1.25rem;
 }
 .snackbar.error { background: var(--md-error-container); color: var(--md-on-error-container); }
+/* app snackbars with one action (update available, link to another room): above the start screen's bottom; in a room above the controls */
+.action-snackbar { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-4); bottom: calc(var(--sp-4) + var(--safe-b)); z-index: 40; }
+.action-snackbar.in-room { bottom: calc(var(--sp-4) + 136px + var(--safe-b)); }
+.action-snackbar[hidden] { display: none; }
+.action-snackbar .btn.text { color: var(--md-inverse-primary); flex: none; }
 
 /* top app bar (shared) */
 .top-bar {
@@ -203,6 +210,20 @@ button.chip.count span { min-width: 1ch; text-align: left; }
 #app.start-view { max-width: 560px; margin: 0 auto; min-height: 100dvh; padding-bottom: calc(var(--sp-4) + var(--safe-b)); }
 .start-body { padding: 0 calc(var(--sp-4) + var(--safe-r)) 0 calc(var(--sp-4) + var(--safe-l)); }
 .start-body > label:first-child { margin-top: 0; }
+/* top screen: paste a room link (the only way in from an installed app) and the iOS install hint */
+.paste-link { margin: 0 0 var(--sp-2); }
+.paste-row { display: flex; align-items: center; gap: var(--sp-1); }
+.paste-row input { flex: 1; min-width: 0; border-radius: var(--shape-full); border-bottom: 0; padding: var(--sp-2) var(--sp-4); }
+.paste-row input:focus { border-bottom: 0; outline: 2px solid var(--md-primary); outline-offset: -2px; }
+.paste-row input[aria-invalid='true'] { outline: 2px solid var(--md-error); outline-offset: -2px; }
+.paste-error { margin: var(--sp-1) var(--sp-4) 0; color: var(--md-error); }
+.paste-link + label { margin-top: var(--sp-2); }
+.install-hint {
+  display: flex; align-items: center; gap: var(--sp-3); margin: 0 calc(var(--sp-4) + var(--safe-r)) var(--sp-3) calc(var(--sp-4) + var(--safe-l));
+  padding: var(--sp-1) 0 var(--sp-1) var(--sp-4); border-radius: var(--shape-md); background: var(--md-secondary-container); color: var(--md-on-secondary-container);
+}
+.install-hint span { flex: 1; }
+.install-hint .icon-btn { color: inherit; }
 .start-body .btn.wide { margin-top: var(--sp-4); }
 fieldset { border: 0; padding: 0; margin: var(--sp-3) 0 0; min-width: 0; }
 legend { padding: 0; margin-bottom: var(--sp-1); font-size: 0.75rem; line-height: 1rem; font-weight: 500; letter-spacing: 0.03em; color: var(--md-on-surface-variant); }

@@ -14,6 +14,7 @@ import {
   linkNamesHost,
   newRoomSecret,
   parseRoomFragment,
+  roomFragmentFromText,
   type RoomLink,
   type RoomMode,
 } from './room';
@@ -91,6 +92,20 @@ import {
   type TipTarget,
 } from './tips';
 import { CAMERA_KEY, cameraConstraints, mirrorSelfView, parseCameraChoice, type CameraChoice } from './video';
+import {
+  ScreenWakeLock,
+  applyUpdate,
+  canInstall,
+  dismissIosHint,
+  iosHintDismissed,
+  isIosSafari,
+  isStandalone,
+  onInstallAvailability,
+  onLaunchUrl,
+  promptInstall,
+  registerServiceWorker,
+  setInRoom,
+} from './pwa';
 
 // localStorage keys keep the first project name so saved names/settings survive the rename.
 const NAME_KEY = 'nostr-call:name';
@@ -1019,11 +1034,20 @@ function showStart(link: RoomLink | null, error?: string) {
   infoBtn.onclick = () => info.open();
   const settingsBtn = iconButton('settings', t.settings, { id: 'settings-button' });
   settingsBtn.onclick = () => settings.open();
+  const top = link ? null : topScreenExtras();
   app.append(
-    el('header', { className: 'top-bar' }, logoButton(t.home, goTop), heading, el('div', { className: 'top-actions' }, themeButton(), infoBtn, settingsBtn)),
+    el(
+      'header',
+      { className: 'top-bar' },
+      logoButton(t.home, goTop),
+      heading,
+      el('div', { className: 'top-actions' }, ...(top ? [top.installButton] : []), themeButton(), infoBtn, settingsBtn),
+    ),
+    ...(top?.iosHint ? [top.iosHint] : []),
     el(
       'div',
       { className: 'start-body' },
+      ...(top ? [top.pasteRow] : []),
       ...(roomNameInput ? [el('label', { htmlFor: 'room-name', textContent: t.roomName }), roomNameInput] : []),
       el('label', { htmlFor: 'name', textContent: t.yourName }),
       name,
@@ -1039,6 +1063,102 @@ function showStart(link: RoomLink | null, error?: string) {
     ...(bgSheet ? [bgSheet.root] : []),
   );
 }
+
+/** Opens a room link's fragment (pasted or launched) as the join screen; the secret stays in the fragment. */
+function openRoomFragment(fragment: string) {
+  history.pushState(null, '', location.pathname + location.search + fragment);
+  route();
+}
+
+/**
+ * The top screen's app extras (#14): the install button (when the browser
+ * offers it), the iOS Add-to-Home-Screen hint and the paste-a-room-link field
+ * (an installed app has no address bar).
+ */
+function topScreenExtras(): { installButton: HTMLButtonElement; iosHint: HTMLElement | null; pasteRow: HTMLElement } {
+  const installButton = iconButton('install_mobile', t.install, { id: 'install-button', hidden: !canInstall() });
+  installButton.onclick = () => void promptInstall();
+  const stop = onInstallAvailability((available) => {
+    if (!installButton.isConnected) return stop();
+    installButton.hidden = !available;
+  });
+
+  let iosHint: HTMLElement | null = null;
+  if (isIosSafari() && !isStandalone() && !iosHintDismissed()) {
+    const close = iconButton('close', t.iosInstallDismiss, { id: 'ios-hint-close' });
+    iosHint = el('aside', { className: 'install-hint', id: 'ios-install-hint' }, icon('ios_share'), el('span', { className: 'body-small', textContent: t.iosInstallHint }), close);
+    iosHint.setAttribute('role', 'note');
+    close.onclick = () => {
+      dismissIosHint();
+      iosHint?.remove();
+    };
+  }
+
+  const input = el('input', { id: 'paste-link', type: 'url', placeholder: t.pastePlaceholder, autocomplete: 'off', spellcheck: false });
+  input.setAttribute('aria-label', t.pasteLink);
+  input.setAttribute('enterkeyhint', 'go');
+  const error = el('p', { className: 'body-small paste-error', id: 'paste-error', role: 'alert', hidden: true, textContent: t.badLink });
+  const go = iconButton('arrow_forward', t.joinPasted, { id: 'paste-go', className: 'filled' });
+  const submit = (text: string) => {
+    const fragment = roomFragmentFromText(text);
+    if (!fragment) {
+      error.hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      return;
+    }
+    input.value = '';
+    openRoomFragment(fragment);
+  };
+  go.onclick = () => submit(input.value);
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter') submit(input.value);
+  };
+  input.oninput = () => {
+    error.hidden = true;
+    input.removeAttribute('aria-invalid');
+  };
+  const buttons: HTMLElement[] = [];
+  if (navigator.clipboard && 'readText' in navigator.clipboard) {
+    const paste = iconButton('content_paste', t.pasteFromClipboard, { id: 'paste-clipboard' });
+    paste.onclick = async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        input.value = text;
+        submit(text);
+      } catch {
+        input.focus();
+      }
+    };
+    buttons.push(paste);
+  }
+  const pasteRow = el('section', { className: 'paste-link', id: 'paste-link-row' }, el('div', { className: 'paste-row' }, input, ...buttons, go), error);
+  return { installButton, iosHint, pasteRow };
+}
+
+/** The app's snackbar with one action (update available, a link to another room); lives outside #app. */
+function actionSnackbar(id: string): { show(text: string, action: string, onAction: () => void): void; hide(): void } {
+  const text = el('span', { id: `${id}-text` });
+  const action = el('button', { className: 'btn text', id: `${id}-action`, type: 'button' });
+  const bar = el('div', { className: 'snackbar action-snackbar', id, role: 'status', hidden: true }, text, action);
+  document.body.append(bar);
+  return {
+    show(msg, label, onAction) {
+      text.textContent = msg;
+      action.textContent = label;
+      action.onclick = onAction;
+      bar.classList.toggle('in-room', app.classList.contains('room-view'));
+      bar.hidden = false;
+    },
+    hide() {
+      bar.hidden = true;
+    },
+  };
+}
+
+const updateSnackbar = actionSnackbar('update-snackbar');
+const launchSnackbar = actionSnackbar('launch-snackbar');
+/** Set while a room is open: a room link launched into the installed app goes here instead of replacing the room. */
+let roomLaunchHandler: ((fragment: string) => void) | null = null;
 
 async function startCall(
   link: RoomLink | null,
@@ -1267,6 +1387,21 @@ function fitVisualViewport() {
 function showCall(s: CallSetup) {
   app.replaceChildren();
   app.className = 'room-view';
+  // No update prompt or reload while in the room; the screen stays on.
+  setInRoom(true);
+  updateSnackbar.hide();
+  const wakeLock = new ScreenWakeLock();
+  wakeLock.acquire();
+  roomLaunchHandler = (fragment) => {
+    if (fragment === '#' + formatRoomFragment(s.link)) return;
+    launchSnackbar.show(t.otherRoomLink, t.otherRoomJoin, async () => {
+      launchSnackbar.hide();
+      if (await confirmDialog(t.leaveHomeTitle, t.leaveHomeBody, t.leave)) {
+        exitRoom();
+        openRoomFragment(fragment);
+      }
+    });
+  };
   const isHost = s.role === 'host';
   const heading = el('h1', { id: 'room-title', className: 'title-large' });
   let roomName = s.roomName;
@@ -2498,6 +2633,7 @@ function showCall(s: CallSetup) {
 
   function doLeave() {
     leftRoom = true;
+    wakeLock.release();
     removeBlueskyRecord();
     call.leave();
     clearInterval(speakingLoop);
@@ -2519,6 +2655,10 @@ function showCall(s: CallSetup) {
     history.replaceState(null, '', location.pathname + location.search);
     document.title = t.title;
     setRoomBackground(bgLayer, null);
+    roomLaunchHandler = null;
+    launchSnackbar.hide();
+    // A waiting update may be offered now.
+    setInRoom(false);
   }
   leave.onclick = () => {
     exitRoom();
@@ -2558,3 +2698,12 @@ if (isOAuthCallback()) {
     .catch((e) => console.warn('bluesky login', e))
     .finally(route);
 } else route();
+
+registerServiceWorker(() => updateSnackbar.show(t.updateAvailable, t.updateReload, applyUpdate));
+onLaunchUrl((url) => {
+  const fragment = roomFragmentFromText(url);
+  if (!fragment) return;
+  if (roomLaunchHandler) return roomLaunchHandler(fragment);
+  // A cold start already shows this link.
+  if (fragment !== location.hash) openRoomFragment(fragment);
+});
