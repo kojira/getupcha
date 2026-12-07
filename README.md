@@ -158,6 +158,15 @@ tile; clear view shows only the video). The host can flip front/back or pick a
 camera. Video adds upload for the host: about 400 kbps per listener, at most
 ~4 Mbps in total for 10–33 listeners (see DESIGN.md, "Video broadcast").
 
+**Install as an app**: on Android/desktop Chrome, tap the install icon at the
+top of the start screen; on iPhone/iPad Safari, Share → **Add to Home
+Screen**. The installed app opens the start screen offline. To open a
+room, paste its link into the field at the top (an installed app has no
+address bar), or tap a link on Android and it opens in the app. While you
+are in a room the screen stays on. A new version is offered as "Update
+available" and only after you leave the room. It never reloads during a
+broadcast.
+
 ## Develop
 
 ```sh
@@ -165,7 +174,8 @@ npm install
 npm run dev        # http://localhost:5173/
 npm test           # unit tests (vitest)
 npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), short and old links and the room info before joining, clear view (button, tap vs scroll, unread badge), video broadcast (host video to listeners, full screen vs tiles, camera switch), Lightning tips (mocked LNURL server, fake WebLN, zap receipt on the local relay), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
-npm run build      # -> dist/
+npm run test:e2e:pwa  # production build + vite preview: service worker, offline start screen, paste-a-link join, update prompt (none in a room), wake lock, install button, iOS hint
+npm run build      # -> dist/ (+ dist/sw.js, written by scripts/sw-plugin.ts)
 node scripts/render-icons.mjs  # re-render favicon/app icons from src/logo.ts
 ```
 

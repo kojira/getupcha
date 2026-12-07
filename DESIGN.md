@@ -810,6 +810,43 @@ room relays only. `src/tips.ts` (LNURL, zap requests, receipt checks),
   anyone (a modified client could claim a tip it did not pay); zaps trust
   the receiver's wallet provider to sign receipts only for paid invoices.
 
+## Installable app (PWA, v14)
+
+- **Service worker** (`dist/sw.js`): written at build time by
+  `scripts/sw-plugin.ts` (a small Vite plugin, no dependency). It lists the
+  app shell: `/` (index.html), the hashed JS/CSS under `assets/`, the icons
+  and the manifest. Its version is a hash of those files, so any change to
+  the shell makes a new worker. The worker serves those same-origin paths
+  cache-first and handles navigations to `/` (offline, the start screen
+  opens). Everything else goes to the network untouched and is never cached:
+  relay websockets, cross-origin requests (LNURL, wallets, Bluesky, avatars),
+  `client-metadata.json` and `og.png`. Room fragments never reach a worker.
+  It is registered only in production builds (`import.meta.env.PROD`), so the
+  dev server and the main E2E suite run without one.
+- **Updates**: a new worker installs and **waits**. The page shows
+  "Update available / 更新があります" with **Reload** only when no room is
+  open. In a room the prompt waits until you leave. Reload posts
+  `skip-waiting`, and only the tab that asked reloads on `controllerchange`.
+  A broadcast is never reloaded.
+- **Install**: `beforeinstallprompt` is captured, and an install icon shows in
+  the start screen's top bar. iOS Safari, when not in standalone mode, shows a
+  dismissible "Share → Add to Home Screen" hint (dismissal kept in
+  localStorage).
+- **Paste-a-link join**: a field at the top of the start screen takes a v1 or
+  v2 room URL from any origin, or just the fragment. Only the fragment is
+  used, and it goes to the address bar's fragment (`pushState`) as with a
+  tapped link. It is never put in a query or stored.
+- **Links into the installed app**: the manifest has `id`, `handle_links:
+  preferred` and `launch_handler.client_mode: ["focus-existing", "auto"]`.
+  `navigate-existing` is not used: it would reload a window that is
+  broadcasting. `launchQueue` receives the link instead. On the start screen
+  it opens the room's join screen. In a room, a different room's link shows
+  "Got a link to another room" with **Join**, which asks before leaving.
+- **Screen Wake Lock** while in a room. It is re-requested on
+  `visibilitychange` (browsers drop it when the page is hidden) and released
+  on leave. It is skipped when unsupported.
+- Not covered: background broadcast on a locked iPhone, push notifications.
+
 ## Upload (host direct fan-out)
 
 Opus at ≤ 40 kbps per listener: measured in the E2E test (4 listeners, fake
@@ -902,6 +939,8 @@ modes, speaker "connecting" feedback.
 - `public/client-metadata.json` – the Bluesky OAuth client metadata.
 - `src/tips.ts` – Lightning tips: LNURL-pay, NIP-57 zap requests, BOLT 11
   amount/description hash, zap receipt checks.
+- `src/pwa.ts` – service worker registration and update prompt, install prompt, iOS hint, launch queue, screen wake lock;
+  `scripts/sw-plugin.ts` – writes `dist/sw.js` (asset list + version) at build time.
 - `src/logo.ts` – the app mark (top bar, favicon/app icons via `scripts/render-icons.mjs`).
 - `src/main.ts`, `src/i18n.ts`, `src/icons.ts` + `src/icon-paths.ts` (Material Symbols), `src/style.css` – UI.
 - `test/unit/*` (vitest), `test/e2e/*` (Playwright + in-process relay in
