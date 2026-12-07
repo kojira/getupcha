@@ -211,6 +211,21 @@ export function parseRoomFragment(hash: string): RoomLink | null {
 }
 
 /**
+ * The room fragment in pasted or launched text: a room URL (any origin, with
+ * or without the scheme; only the fragment matters), `#<fragment>` or the bare fragment, with
+ * surrounding whitespace allowed. Returns `#<fragment>` if it parses as a v1 or
+ * v2 link, else null. The secret stays in the fragment: a query is ignored.
+ */
+export function roomFragmentFromText(text: string): string | null {
+  const s = text.trim();
+  if (!s) return null;
+  // A URL's fragment is everything after the first '#' (scheme optional).
+  const at = s.indexOf('#');
+  const hash = at >= 0 ? s.slice(at) : '#' + s;
+  return parseRoomFragment(hash) ? hash : null;
+}
+
+/**
  * Pairwise NIP-44 key between two participants. SDP and ICE candidates (which
  * carry IP addresses) are sealed with it inside the room-key layer, so only
  * the intended peer can read them — not everyone who has the link.
