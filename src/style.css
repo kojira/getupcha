@@ -167,6 +167,7 @@
 html, body {
   margin: 0; background-color: var(--bg-page); color: var(--ink-primary);
   font-size: var(--fs-body); line-height: 1.45; -webkit-font-smoothing: antialiased; min-height: 100%;
+  overflow-x: clip; -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
 }
 body { min-height: 100dvh; }
 [hidden] { display: none !important; }
@@ -192,6 +193,8 @@ input, textarea {
   padding: 0 16px; min-height: var(--field-h); outline: none;
 }
 textarea { padding: var(--sp-5) 16px; min-height: 7em; border-radius: var(--radius-card); font-family: ui-monospace, monospace; font-size: var(--fs-label); }
+/* iOS zooms into any focused field under 16px and stays zoomed (the page then scrolls sideways): touch devices get 16px fields. */
+@media (pointer: coarse) { input, textarea, select { font-size: 16px; } }
 input::placeholder, textarea::placeholder { color: var(--ink-muted); }
 input:focus-visible, textarea:focus-visible { box-shadow: var(--inner-highlight), 0 0 0 1.5px var(--brand-red); }
 input[aria-invalid='true'] { box-shadow: 0 0 0 1.5px var(--brand-red); }
