@@ -1,3 +1,4 @@
+import '@fontsource-variable/noto-sans-jp/wght.css';
 import './style.css';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { Call, type ChatMessage, type Hand, type PeerView, type SelfView, type TipLine } from './call';
@@ -145,10 +146,10 @@ function themeButton(): HTMLButtonElement {
   return b;
 }
 
-/** The start screen with no room (create mode), and no room in the address bar. */
+/** The top screen, and no room in the address bar. */
 function goTop() {
   history.replaceState(null, '', location.pathname + location.search);
-  showStart(null);
+  showTop();
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -548,12 +549,14 @@ function nameField(): HTMLInputElement {
   });
 }
 
-/** The page heading and document.title: the room name if there is one, else the app title. Text only. */
-function setRoomTitle(h1: HTMLElement, roomName: string | undefined) {
+/** The page heading (if any) and document.title: the room name if there is one, else the app title. Text only. */
+function setRoomTitle(h1: HTMLElement | null, roomName: string | undefined) {
   const name = roomName ? cleanRoomName(roomName) : '';
-  h1.textContent = name || t.title;
-  h1.title = name || t.title;
-  h1.dataset.roomName = name ?? '';
+  if (h1) {
+    h1.textContent = name || t.title;
+    h1.title = name || t.title;
+    h1.dataset.roomName = name ?? '';
+  }
   document.title = name ? `${name} · ${t.title}` : t.title;
 }
 
@@ -649,10 +652,10 @@ function confirmDialog(title: string, body: string, action: string): Promise<boo
   });
 }
 
-/** Footer link to the source code (start and leave screens; also in the room's info sheet). */
+/** A small link to the source code (the settings sheet; the room's info sheet). */
 const SOURCE_URL = 'https://github.com/kojira/getupcha';
 function sourceLink(): HTMLElement {
-  const a = el('a', { href: SOURCE_URL, target: '_blank', rel: 'noopener noreferrer', className: 'source-link', textContent: t.sourceCode });
+  const a = el('a', { href: SOURCE_URL, target: '_blank', rel: 'noopener noreferrer', className: 'source-link', id: 'source-link' }, icon('code'), t.sourceCode);
   return el('footer', { className: 'app-footer', id: 'app-footer' }, a);
 }
 
@@ -890,27 +893,386 @@ function stopPeek() {
   peekEndedTimer = null;
 }
 
-function showStart(link: RoomLink | null, error?: string) {
+/** The pre-room screens' shell (design .app-shell): the top bar (brand = Home, settings) and the column. */
+function pageShell(settings: Sheet): { bar: HTMLElement; col: HTMLElement } {
+  const settingsBtn = iconButton('settings', t.settings, { id: 'settings-button' });
+  settingsBtn.onclick = () => settings.open();
+  const bar = el('header', { className: 'top-bar' }, logoButton(t.home, goTop, t.title), el('div', { className: 'top-actions' }, settingsBtn));
+  const col = el('main', { className: 'main-col' });
+  return { bar, col };
+}
+
+/** The quiet domain footer (design .legal-row). */
+function domainFooter(): HTMLElement {
+  return el('footer', { className: 'legal-row' }, el('span', { className: 'legal-domain', textContent: 'getupchat.app' }));
+}
+
+/**
+ * The settings sheet of the pre-room screens: theme, install (when the browser
+ * offers it), what the app is and what others can see, relays, and the source code.
+ * `notes` are screen-specific info lines (the join screen's peek note).
+ */
+function settingsSheet(notes: HTMLElement[] = []): Sheet {
+  const installButton = el('button', { className: 'btn tonal', id: 'install-button', type: 'button', hidden: !canInstall() }, icon('install_mobile'), t.install);
+  installButton.setAttribute('aria-label', t.install);
+  installButton.onclick = () => void promptInstall();
+  const stop = onInstallAvailability((available) => {
+    if (!installButton.isConnected) return stop();
+    installButton.hidden = !available;
+  });
+  return makeSheet(
+    'settings-sheet',
+    t.settings,
+    el('div', { className: 'settings-row' }, el('span', { textContent: t.theme }), themeButton()),
+    installButton,
+    el('p', { className: 'body-medium', textContent: t.tagline }),
+    ...notes,
+    el('p', { className: 'body-small muted', id: 'ip-note', textContent: t.ipNote }),
+    el('p', { className: 'body-small muted', textContent: t.privacy }),
+    el('p', { className: 'body-small muted', id: 'identity-note', textContent: t.identityNote }),
+    settingsBody(),
+    sourceLink(),
+  );
+}
+
+/** The iOS Safari Add-to-Home-Screen hint: a small dismissible pill (#14). */
+function iosInstallHint(): HTMLElement | null {
+  if (!isIosSafari() || isStandalone() || iosHintDismissed()) return null;
+  const close = iconButton('close', t.iosInstallDismiss, { id: 'ios-hint-close' });
+  const hint = el('aside', { className: 'install-hint', id: 'ios-install-hint' }, icon('ios_share'), el('span', { textContent: t.iosInstallHint }), close);
+  hint.setAttribute('role', 'note');
+  close.onclick = () => {
+    dismissIosHint();
+    hint.remove();
+  };
+  return hint;
+}
+
+/** A design image from public/sample/ (the top screen's sample broadcast). */
+function sampleImg(file: string, className: string, alt: string): HTMLImageElement {
+  return el('img', { src: `/sample/${file}`, className, alt, decoding: 'async' });
+}
+
+/** The top screen's sample of a broadcast (17LIVE-like), from the design: a picture, not a control. */
+function samplePreview(): HTMLElement {
+  const sub = el(
+    'span',
+    { className: 'pill-room-sub' },
+    el('span', { className: 'mini-live-dot' }),
+    el('span', { textContent: t.live }),
+    el('span', { textContent: '·' }),
+    icon('group'),
+    el('span', { textContent: '18' }),
+  );
+  sub.children[0].setAttribute('aria-hidden', 'true');
+  sub.children[2].setAttribute('aria-hidden', 'true');
+  const hostPill = el(
+    'div',
+    { className: 'host-pill' },
+    el('span', { className: 'host-avatar-wrap' }, sampleImg('host.jpg', 'host-avatar', t.sampleHostAlt)),
+    el('div', { className: 'host-meta' }, el('span', { className: 'pill-room-name', textContent: t.sampleRoom }), sub),
+  );
+  const viewers = el(
+    'div',
+    { className: 'viewer-cluster' },
+    el(
+      'div',
+      { className: 'viewer-stack' },
+      sampleImg('viewer-1.jpg', 'viewer-avatar', t.sampleViewer(t.sampleViewerNames[0])),
+      sampleImg('viewer-2.jpg', 'viewer-avatar', t.sampleViewer(t.sampleViewerNames[1])),
+    ),
+    el('span', { className: 'viewer-more', textContent: '+16' }),
+  );
+  viewers.setAttribute('aria-label', t.sampleViewers);
+  const feed = el(
+    'div',
+    { className: 'chat-feed' },
+    el('div', { className: 'zap-badge' }, icon('bolt'), el('span', { textContent: t.sampleZap })),
+    ...t.sampleChat.map(([who, text]) => el('p', { className: 'chat-line' }, el('span', { className: 'chat-user', textContent: who }), text)),
+  );
+  const actions = el(
+    'div',
+    { className: 'stage-actions' },
+    el('span', { className: 'stage-icon' }, icon('chat')),
+    el('span', { className: 'stage-icon' }, icon('back_hand')),
+    el('span', { className: 'stage-icon stage-icon--zap' }, icon('bolt')),
+  );
+  actions.setAttribute('aria-hidden', 'true');
+  const top = el('div', { className: 'screen-scrim-top' });
+  const bottom = el('div', { className: 'screen-scrim-bottom' });
+  top.setAttribute('aria-hidden', 'true');
+  bottom.setAttribute('aria-hidden', 'true');
+  const section = el(
+    'section',
+    { className: 'preview-stage' },
+    el(
+      'div',
+      { className: 'phone-screen' },
+      sampleImg('host.jpg', 'broadcast-video', t.sampleVideoAlt),
+      top,
+      bottom,
+      el('div', { className: 'screen-bar' }, hostPill, viewers),
+      el('div', { className: 'broadcast-bottom' }, feed, actions),
+    ),
+  );
+  section.setAttribute('aria-label', t.samplePreview);
+  return section;
+}
+
+/**
+ * The paste-a-room-link sheet (#14; design: "リンクで参加"): an installed app
+ * has no address bar. Only the fragment is used; the secret stays in it.
+ */
+function pasteSheet(): Sheet {
+  const input = el('input', { id: 'paste-link', type: 'url', placeholder: t.pastePlaceholder, autocomplete: 'off', spellcheck: false });
+  input.setAttribute('aria-label', t.pasteLink);
+  input.setAttribute('enterkeyhint', 'go');
+  const error = el('p', { className: 'body-small paste-error', id: 'paste-error', role: 'alert', hidden: true, textContent: t.badLink });
+  const go = el('button', { className: 'sheet-btn', id: 'paste-go', type: 'button', textContent: t.joinGo });
+  go.setAttribute('aria-label', t.joinPasted);
+  const submit = (text: string) => {
+    const fragment = roomFragmentFromText(text);
+    if (!fragment) {
+      error.hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      return;
+    }
+    input.value = '';
+    sheet.close();
+    openRoomFragment(fragment);
+  };
+  go.onclick = () => submit(input.value);
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter') submit(input.value);
+  };
+  input.oninput = () => {
+    error.hidden = true;
+    input.removeAttribute('aria-invalid');
+  };
+  const buttons: HTMLElement[] = [];
+  if (navigator.clipboard && 'readText' in navigator.clipboard) {
+    const paste = iconButton('content_paste', t.pasteFromClipboard, { id: 'paste-clipboard' });
+    paste.onclick = async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        input.value = text;
+        submit(text);
+      } catch {
+        input.focus();
+      }
+    };
+    buttons.push(paste);
+  }
+  const sheet = makeSheet('paste-sheet', t.joinByLink, el('section', { className: 'paste-link', id: 'paste-link-row' }, el('div', { className: 'paste-row' }, input, ...buttons, go), error));
+  sheet.onToggle = (open) => {
+    if (open) setTimeout(() => input.focus({ preventScroll: true }), 200);
+  };
+  return sheet;
+}
+
+/**
+ * The top screen (no room link): exactly the design (#15). One primary action
+ * (配信をはじめる → the start step), a quiet secondary (リンクで参加 → paste sheet).
+ */
+function showTop(error?: string) {
+  stopPeek();
+  startBackground = noHostBackground();
+  app.replaceChildren();
+  app.className = 'page-view top-view';
+  setRoomTitle(null, undefined);
+  const settings = settingsSheet();
+  const paste = pasteSheet();
+  const { bar, col } = pageShell(settings);
+  const eyebrowDot = el('span', { className: 'live-pulse' });
+  eyebrowDot.setAttribute('aria-hidden', 'true');
+  const hero = el(
+    'section',
+    { className: 'hero-copy' },
+    el('div', { className: 'eyebrow' }, eyebrowDot, el('span', { textContent: t.heroEyebrow })),
+    el(
+      'h1',
+      { className: 'hero-title' },
+      el('span', { className: 'hero-title-line' }, el('span', { textContent: t.heroLine1 })),
+      el('span', { className: 'hero-title-line' }, el('span', { textContent: t.heroLine2 })),
+    ),
+    el('p', { className: 'hero-sub', textContent: t.heroSub }),
+  );
+  hero.setAttribute('aria-label', t.heroAbout);
+  const caps = el(
+    'div',
+    { className: 'capability-strip' },
+    el('span', { className: 'cap-chip' }, icon('chat'), el('span', { textContent: t.capChat })),
+    el('span', { className: 'cap-chip' }, icon('back_hand'), el('span', { textContent: t.capHand })),
+    el('span', { className: 'cap-chip' }, icon('bolt'), el('span', { textContent: t.capTips })),
+  );
+  caps.querySelector('[data-icon="bolt"]')?.classList.remove('filled');
+  caps.setAttribute('aria-label', t.capabilities);
+  const start = el('button', { className: 'start-pill', id: 'start-cta', type: 'button' }, el('span', { textContent: t.startBroadcast }), icon('arrow_forward'));
+  start.onclick = () => showCreate();
+  const join = el('button', { className: 'secondary-join', id: 'join-link-button', type: 'button' }, icon('link'), el('span', { textContent: t.joinByLink }));
+  join.onclick = () => paste.open();
+  const hint = iosInstallHint();
+  const errorBox = error ? el('div', { className: 'notice error', role: 'alert', textContent: error }) : null;
+  col.append(...(hint ? [hint] : []), ...(errorBox ? [errorBox] : []), hero, samplePreview(), caps, el('div', { className: 'cta-stack' }, start, join), domainFooter());
+  app.append(bar, col, paste.root, settings.root);
+}
+
+/** The start step's tips option: on, with a typed Lightning address (checked when the room starts). */
+interface StartTips {
+  address: string;
+}
+
+/**
+ * The start step (配信をはじめる): room name (optional) and your name, a big
+ * 配信をはじめる; everything else under 詳細設定 with defaults: who sees names,
+ * the background, login (guest by default), tips and the camera.
+ */
+function showCreate(error?: string) {
   stopPeek();
   app.replaceChildren();
-  if (!link) startBackground = noHostBackground();
-  app.className = 'start-view';
+  app.className = 'page-view start-view';
+  setRoomTitle(null, undefined);
+  const settings = settingsSheet([el('p', { className: 'body-small muted', textContent: t.modeFixed })]);
+  const { bar, col } = pageShell(settings);
   const name = nameField();
-  const picker = link ? null : modePicker();
-  const roomNameInput = link
-    ? null
-    : el('input', { id: 'room-name', placeholder: t.roomNamePlaceholder, maxLength: MAX_ROOM_NAME_LENGTH, autocomplete: 'off' });
-  const heading = el('h1', { id: 'room-title', className: 'title-large' });
-  const hostSession = link ? loadHostSession(link) : null;
-  setRoomTitle(heading, hostSession?.roomName ?? (link?.v === 1 ? link.name : undefined));
+  const roomNameInput = el('input', { id: 'room-name', placeholder: t.roomNamePlaceholder, maxLength: MAX_ROOM_NAME_LENGTH, autocomplete: 'off' });
+  const picker = modePicker();
   const identity = identityPanel(() => {});
-  const go = el('button', { className: 'btn filled wide', id: 'go', type: 'button', textContent: link ? t.joinCall : t.newCall });
+  const go = el('button', { className: 'start-pill', id: 'go', type: 'button' }, el('span', { textContent: t.startBroadcast }), icon('arrow_forward'));
   const errorBox = el('div', { className: 'notice error', role: 'alert', hidden: !error, textContent: error ?? '' });
 
-  // A room link: what the room is, read from the host's signed hello before joining (nothing is sent).
+  // Background: a compact row (thumbnail + one button) opens the same sheet as in the room, with a preview of the room look.
+  const bgSheet = backgroundSheet(
+    startBackground,
+    () => syncBgRow(),
+    (msg) => {
+      bgSheet.close();
+      errorBox.textContent = msg;
+      errorBox.hidden = false;
+    },
+    true,
+  );
+  const bgThumb = el('div', { className: 'bg-preview', id: 'bg-row-thumb' });
+  bgThumb.setAttribute('aria-hidden', 'true');
+  const bgOpen = el('button', { className: 'btn tonal', id: 'bg-open', type: 'button' }, icon('image'), t.bgOpen);
+  bgOpen.onclick = () => bgSheet.open();
+  const bgRow = el('section', { className: 'bg-start-row', id: 'bg-start-row' }, el('h2', { className: 'field-label', textContent: t.roomBackground }), el('div', { className: 'bg-row' }, bgThumb, bgOpen));
+  let bgThumbUrl: string | null = null;
+  function syncBgRow() {
+    const img = startBackground.image;
+    if (bgThumbUrl) URL.revokeObjectURL(bgThumbUrl);
+    bgThumbUrl = img ? bgUrl(img) : null;
+    bgThumb.style.backgroundImage = bgThumbUrl ? `url("${bgThumbUrl}")` : '';
+    bgThumb.hidden = !img;
+    bgThumb.dataset.hash = img?.announce.hash ?? '';
+  }
+  syncBgRow();
+
+  // Tips: off by default; on = a typed Lightning address (the room's ⚡ sheet can switch to the Nostr profile's).
+  const tipsOn = el('input', { type: 'checkbox', id: 'start-tips' });
+  const tipsAddress = el('input', { id: 'start-tip-address', type: 'email', autocomplete: 'off', placeholder: t.tipAddressPlaceholder, value: localStorage.getItem(TIP_ADDRESS_KEY) ?? '', hidden: true });
+  tipsAddress.setAttribute('aria-label', t.tipOtherAddress);
+  tipsOn.onchange = () => (tipsAddress.hidden = !tipsOn.checked);
+  const tipsRow = el(
+    'section',
+    { className: 'start-tips', id: 'start-tips-row' },
+    el('label', { className: 'switch-row', htmlFor: 'start-tips' }, el('span', { textContent: t.startTips }), tipsOn),
+    tipsAddress,
+    el('p', { className: 'body-small muted', textContent: t.startTipsNote }),
+  );
+  const cameraOn = el('input', { type: 'checkbox', id: 'start-camera' });
+  const cameraRow = el('label', { className: 'switch-row', htmlFor: 'start-camera' }, el('span', { textContent: t.startCamera }), cameraOn);
+
+  const advanced = el(
+    'details',
+    { className: 'advanced', id: 'advanced' },
+    el('summary', {}, el('span', { textContent: t.advanced }), icon('expand_more')),
+    el(
+      'div',
+      { className: 'advanced-body' },
+      el('div', { className: 'form-card' }, picker.root),
+      el('div', { className: 'form-card' }, bgRow),
+      el('div', { className: 'form-card' }, identity.root),
+      el('div', { className: 'form-card' }, tipsRow, cameraRow),
+    ),
+  );
+
+  go.onclick = async () => {
+    const n = name.value.trim() || t.namePlaceholder.replace(/^.*[:：]\s*/, '');
+    localStorage.setItem(NAME_KEY, n);
+    let tips: StartTips | null = null;
+    if (tipsOn.checked) {
+      const ln = cleanLightningAddress(tipsAddress.value);
+      if (!ln) {
+        advanced.open = true;
+        errorBox.textContent = t.tipErrAddress;
+        errorBox.hidden = false;
+        tipsAddress.focus();
+        return;
+      }
+      localStorage.setItem(TIP_ADDRESS_KEY, ln);
+      tips = { address: ln };
+    }
+    go.disabled = true;
+    try {
+      await startCall(null, n, picker.value(), cleanRoomName(roomNameInput.value) ?? '', identity.useAccount(), null, { tips, camera: cameraOn.checked });
+    } catch (e) {
+      console.error(e);
+      errorBox.textContent = t.micError;
+      errorBox.hidden = false;
+      go.disabled = false;
+    }
+  };
+  name.onkeydown = (e) => {
+    if (e.key === 'Enter') go.click();
+  };
+  const heading = el('h1', { className: 'hero-title', id: 'screen-title', textContent: t.startTitle });
+  col.append(
+    el('section', { className: 'screen-head' }, heading, el('p', { className: 'hero-sub', textContent: t.startSub })),
+    el(
+      'div',
+      { className: 'form-body' },
+      el(
+        'div',
+        { className: 'form-card' },
+        el('label', { htmlFor: 'room-name', textContent: t.roomName }),
+        roomNameInput,
+        el('label', { htmlFor: 'name', textContent: t.yourName }),
+        name,
+      ),
+      errorBox,
+      go,
+      advanced,
+    ),
+    domainFooter(),
+  );
+  app.append(bar, col, settings.root, bgSheet.root);
+}
+
+/**
+ * The join screen (an invite link): the room name and host (read before
+ * joining, nothing is sent), your name, a big 参加する; login under 詳細設定;
+ * the ended / keep-waiting states. A host tab reloading its own link sees the same.
+ */
+function showJoin(link: RoomLink) {
+  stopPeek();
+  app.replaceChildren();
+  app.className = 'page-view join-view';
+  const hostSession = loadHostSession(link);
+  const settings = settingsSheet([el('p', { className: 'body-small muted', id: 'peek-note', textContent: t.peekNote })]);
+  const { bar, col } = pageShell(settings);
+  const name = nameField();
+  const heading = el('h1', { id: 'room-title', className: 'hero-title' });
+  setRoomTitle(heading, hostSession?.roomName ?? (link.v === 1 ? link.name : undefined));
+  const identity = identityPanel(() => {});
+  const go = el('button', { className: 'start-pill', id: 'go', type: 'button' }, el('span', { textContent: t.joinRoom }), icon('arrow_forward'));
+  const errorBox = el('div', { className: 'notice error', role: 'alert', hidden: true });
+
+  // What the room is, read from the host's signed hello before joining (nothing is sent).
   let preview: RoomPreview | null = null;
-  const knownMode = hostSession?.mode ?? (link?.v === 1 ? link.mode : undefined);
-  let modeBox: HTMLElement | null = link && knownMode ? modeInfo(knownMode, false) : null;
+  const knownMode = hostSession?.mode ?? (link.v === 1 ? link.mode : undefined);
+  let modeBox: HTMLElement | null = knownMode ? modeInfo(knownMode, false) : null;
   const peekStatus = el('p', { className: 'body-small muted', id: 'room-peek-status', textContent: t.connecting });
   const hostLine = el('p', { className: 'body-medium', id: 'room-host', hidden: true });
   const peekBackToTop = el('button', { className: 'btn filled', id: 'back-to-top', type: 'button', textContent: t.backToTop });
@@ -924,8 +1286,7 @@ function showStart(link: RoomLink | null, error?: string) {
   peekEnded.setAttribute('role', 'status');
   const peekBox = el('section', { className: 'room-peek', id: 'room-peek' }, peekStatus, hostLine, ...(modeBox ? [modeBox] : []), peekEnded);
   peekBox.dataset.state = 'connecting';
-  const modeSlot = el('div', { id: 'mode-slot' });
-  if (link && !hostSession) {
+  if (!hostSession) {
     const timeouts = parseConnectTimeouts(localStorage.getItem(TIMEOUTS_KEY));
     const armEnded = () => {
       if (peekEndedTimer) clearTimeout(peekEndedTimer);
@@ -961,17 +1322,16 @@ function showStart(link: RoomLink | null, error?: string) {
         modeBox = next;
       }
     };
-    const peekLink = link;
     void deriveRoomKeys(link.secret).then((keys) => {
       // The screen may have changed while the keys were derived.
       if (!peekBox.isConnected) return;
-      activePeek = new RoomPeek(peekLink, keys, loadRelays(), onPreview);
+      activePeek = new RoomPeek(link, keys, loadRelays(), onPreview);
       (window as any).__roomPeek = activePeek; // for the E2E test
       armEnded();
     });
   } else {
     peekStatus.hidden = true;
-    peekBox.dataset.state = hostSession ? 'host' : 'connecting';
+    peekBox.dataset.state = 'host';
   }
 
   go.onclick = async () => {
@@ -979,7 +1339,7 @@ function showStart(link: RoomLink | null, error?: string) {
     localStorage.setItem(NAME_KEY, n);
     go.disabled = true;
     try {
-      await startCall(link, n, picker?.value() ?? 'named-host', cleanRoomName(roomNameInput?.value ?? '') ?? '', identity.useAccount(), preview);
+      await startCall(link, n, 'named-host', '', identity.useAccount(), preview);
     } catch (e) {
       console.error(e);
       errorBox.textContent = t.micError;
@@ -990,149 +1350,33 @@ function showStart(link: RoomLink | null, error?: string) {
   name.onkeydown = (e) => {
     if (e.key === 'Enter') go.click();
   };
-  const info = makeSheet(
-    'info-sheet',
-    t.info,
-    el('p', { className: 'body-medium', textContent: t.tagline }),
-    el('p', { className: 'body-small muted', id: 'ip-note', textContent: t.ipNote }),
-    ...(link ? [el('p', { className: 'body-small muted', id: 'peek-note', textContent: t.peekNote })] : [el('p', { className: 'body-small muted', textContent: t.modeFixed })]),
-    el('p', { className: 'body-small muted', textContent: t.privacy }),
-    el('p', { className: 'body-small muted', id: 'identity-note', textContent: t.identityNote }),
-  );
-  // Creating a room: a compact row (thumbnail + one button) opens the same background sheet as in the room, with a preview of the room look.
-  const bgSheet = link
-    ? null
-    : backgroundSheet(
-        startBackground,
-        () => syncBgRow(),
-        (msg) => {
-          bgSheet?.close();
-          errorBox.textContent = msg;
-          errorBox.hidden = false;
-        },
-        true,
-      );
-  const bgThumb = el('div', { className: 'bg-preview', id: 'bg-row-thumb' });
-  bgThumb.setAttribute('aria-hidden', 'true');
-  const bgOpen = el('button', { className: 'btn tonal', id: 'bg-open', type: 'button' }, icon('image'), t.bgOpen);
-  bgOpen.onclick = () => bgSheet?.open();
-  const bgRow = bgSheet
-    ? el('section', { className: 'bg-start-row', id: 'bg-start-row' }, el('h2', { className: 'field-label', textContent: t.roomBackground }), el('div', { className: 'bg-row' }, bgThumb, bgOpen))
-    : null;
-  let bgThumbUrl: string | null = null;
-  function syncBgRow() {
-    const img = startBackground.image;
-    if (bgThumbUrl) URL.revokeObjectURL(bgThumbUrl);
-    bgThumbUrl = img ? bgUrl(img) : null;
-    bgThumb.style.backgroundImage = bgThumbUrl ? `url("${bgThumbUrl}")` : '';
-    bgThumb.hidden = !img;
-    bgThumb.dataset.hash = img?.announce.hash ?? '';
-  }
-  syncBgRow();
-  const settings = makeSheet('settings-sheet', t.settings, settingsBody());
-  const infoBtn = iconButton('info', t.info, { id: 'info-button' });
-  infoBtn.onclick = () => info.open();
-  const settingsBtn = iconButton('settings', t.settings, { id: 'settings-button' });
-  settingsBtn.onclick = () => settings.open();
-  const top = link ? null : topScreenExtras();
-  app.append(
-    el(
-      'header',
-      { className: 'top-bar' },
-      logoButton(t.home, goTop),
-      heading,
-      el('div', { className: 'top-actions' }, ...(top ? [top.installButton] : []), themeButton(), infoBtn, settingsBtn),
-    ),
-    ...(top?.iosHint ? [top.iosHint] : []),
+  const eyebrowDot = el('span', { className: 'live-pulse' });
+  eyebrowDot.setAttribute('aria-hidden', 'true');
+  col.append(
+    el('section', { className: 'screen-head' }, el('div', { className: 'eyebrow' }, eyebrowDot, el('span', { textContent: t.joinEyebrow })), heading),
+    peekBox,
     el(
       'div',
-      { className: 'start-body' },
-      ...(top ? [top.pasteRow] : []),
-      ...(roomNameInput ? [el('label', { htmlFor: 'room-name', textContent: t.roomName }), roomNameInput] : []),
-      el('label', { htmlFor: 'name', textContent: t.yourName }),
-      name,
-      identity.root,
-      picker ? picker.root : peekBox,
-      ...(bgRow ? [bgRow] : []),
+      { className: 'form-body' },
+      el('div', { className: 'form-card' }, el('label', { htmlFor: 'name', textContent: t.yourName }), name),
       errorBox,
       go,
+      el(
+        'details',
+        { className: 'advanced', id: 'advanced' },
+        el('summary', {}, el('span', { textContent: t.advanced }), icon('expand_more')),
+        el('div', { className: 'advanced-body' }, el('div', { className: 'form-card' }, identity.root)),
+      ),
     ),
-    sourceLink(),
-    info.root,
-    settings.root,
-    ...(bgSheet ? [bgSheet.root] : []),
+    domainFooter(),
   );
+  app.append(bar, col, settings.root);
 }
 
 /** Opens a room link's fragment (pasted or launched) as the join screen; the secret stays in the fragment. */
 function openRoomFragment(fragment: string) {
   history.pushState(null, '', location.pathname + location.search + fragment);
   route();
-}
-
-/**
- * The top screen's app extras (#14): the install button (when the browser
- * offers it), the iOS Add-to-Home-Screen hint and the paste-a-room-link field
- * (an installed app has no address bar).
- */
-function topScreenExtras(): { installButton: HTMLButtonElement; iosHint: HTMLElement | null; pasteRow: HTMLElement } {
-  const installButton = iconButton('install_mobile', t.install, { id: 'install-button', hidden: !canInstall() });
-  installButton.onclick = () => void promptInstall();
-  const stop = onInstallAvailability((available) => {
-    if (!installButton.isConnected) return stop();
-    installButton.hidden = !available;
-  });
-
-  let iosHint: HTMLElement | null = null;
-  if (isIosSafari() && !isStandalone() && !iosHintDismissed()) {
-    const close = iconButton('close', t.iosInstallDismiss, { id: 'ios-hint-close' });
-    iosHint = el('aside', { className: 'install-hint', id: 'ios-install-hint' }, icon('ios_share'), el('span', { className: 'body-small', textContent: t.iosInstallHint }), close);
-    iosHint.setAttribute('role', 'note');
-    close.onclick = () => {
-      dismissIosHint();
-      iosHint?.remove();
-    };
-  }
-
-  const input = el('input', { id: 'paste-link', type: 'url', placeholder: t.pastePlaceholder, autocomplete: 'off', spellcheck: false });
-  input.setAttribute('aria-label', t.pasteLink);
-  input.setAttribute('enterkeyhint', 'go');
-  const error = el('p', { className: 'body-small paste-error', id: 'paste-error', role: 'alert', hidden: true, textContent: t.badLink });
-  const go = iconButton('arrow_forward', t.joinPasted, { id: 'paste-go', className: 'filled' });
-  const submit = (text: string) => {
-    const fragment = roomFragmentFromText(text);
-    if (!fragment) {
-      error.hidden = false;
-      input.setAttribute('aria-invalid', 'true');
-      return;
-    }
-    input.value = '';
-    openRoomFragment(fragment);
-  };
-  go.onclick = () => submit(input.value);
-  input.onkeydown = (e) => {
-    if (e.key === 'Enter') submit(input.value);
-  };
-  input.oninput = () => {
-    error.hidden = true;
-    input.removeAttribute('aria-invalid');
-  };
-  const buttons: HTMLElement[] = [];
-  if (navigator.clipboard && 'readText' in navigator.clipboard) {
-    const paste = iconButton('content_paste', t.pasteFromClipboard, { id: 'paste-clipboard' });
-    paste.onclick = async () => {
-      try {
-        const text = await navigator.clipboard.readText();
-        input.value = text;
-        submit(text);
-      } catch {
-        input.focus();
-      }
-    };
-    buttons.push(paste);
-  }
-  const pasteRow = el('section', { className: 'paste-link', id: 'paste-link-row' }, el('div', { className: 'paste-row' }, input, ...buttons, go), error);
-  return { installButton, iosHint, pasteRow };
 }
 
 /** The app's snackbar with one action (update available, a link to another room); lives outside #app. */
@@ -1167,6 +1411,7 @@ async function startCall(
   newRoomName: string,
   login: StoredLogin | null,
   preview: RoomPreview | null = null,
+  hostStart: HostStart = { tips: null, camera: false },
 ) {
   // The join screen's look at the room ends here; what it learned goes to the room.
   stopPeek();
@@ -1213,7 +1458,7 @@ async function startCall(
   }
 
   const keys = await deriveRoomKeys(link.secret);
-  showCall({ link, hostPubkey, mode, roomName, name, role, secretKey, keys, localStream, audioCtx, login });
+  showCall({ link, hostPubkey, mode, roomName, name, role, secretKey, keys, localStream, audioCtx, login, hostStart: role === 'host' ? hostStart : null });
 }
 
 function getMic(): Promise<MediaStream> {
@@ -1244,6 +1489,14 @@ interface CallSetup {
   audioCtx: AudioContext;
   /** the account to attach to this room; null = guest */
   login: StoredLogin | null;
+  /** host, from the start step: tips and the camera to turn on once the room is up */
+  hostStart: HostStart | null;
+}
+
+/** The start step's 詳細設定 that act once the room is up (the host only). */
+interface HostStart {
+  tips: StartTips | null;
+  camera: boolean;
 }
 
 interface TileParts {
@@ -1403,7 +1656,7 @@ function showCall(s: CallSetup) {
     });
   };
   const isHost = s.role === 'host';
-  const heading = el('h1', { id: 'room-title', className: 'title-large' });
+  const heading = el('h1', { id: 'room-title' });
   let roomName = s.roomName;
   setRoomTitle(heading, roomName);
   const tiles = el('div', { className: 'tiles', id: 'tiles' });
@@ -1412,7 +1665,10 @@ function showCall(s: CallSetup) {
   const toast = el('div', { className: 'snackbar', id: 'toast', role: 'status', hidden: true });
   const relayLine = el('p', { className: 'body-small muted', id: 'relays' });
   const status = el('span', { className: 'chip static status', id: 'status', textContent: isHost ? '' : t.hostAway, hidden: isHost });
-  const listenerCount = el('button', { className: 'chip count', id: 'listener-count', type: 'button' }, icon('headphones'), el('span', { textContent: '0' }));
+  const listenerCount = el('button', { className: 'chip count', id: 'listener-count', type: 'button' }, icon('group'), el('span', { textContent: '0' }));
+  const liveDot = el('span', { className: 'mini-live-dot' });
+  liveDot.setAttribute('aria-hidden', 'true');
+  const liveLine = el('span', { className: 'pill-room-sub', id: 'room-live' }, liveDot, el('span', { textContent: t.live }));
   const setListenerCount = (n: number) => {
     listenerCount.lastElementChild!.textContent = String(n);
     setLabel(listenerCount, t.listening(n));
@@ -1481,6 +1737,7 @@ function showCall(s: CallSetup) {
     el('p', { className: 'body-small muted', id: 'chat-note', textContent: t.chatNote }),
     el('p', { className: 'body-small muted', textContent: t.privacy }),
     relayLine,
+    el('div', { className: 'settings-row' }, el('span', { textContent: t.theme }), themeButton()),
     sourceLink(),
   );
   const infoBtn = iconButton('info', t.info, { id: 'info-button' });
@@ -1579,7 +1836,7 @@ function showCall(s: CallSetup) {
   clearViewButton.onclick = () => setClearView(!clearView);
   const clearViewEvents = new AbortController();
   /** Where a tap toggles: never on a control, a message, the input, a tile or a sheet. */
-  const NOT_EMPTY = 'button, a, input, textarea, select, label, form, li, .tile, .top-bar, .controls, .sheet-host, .host-ended, .notices, .snackbar';
+  const NOT_EMPTY = 'button, a, input, textarea, select, label, form, li, .tile, .room-bar, .controls, .sheet-host, .host-ended, .notices, .snackbar';
   let tap: { id: number; x: number; y: number; at: number; scrolled: boolean } | null = null;
   const tapTarget = (target: EventTarget | null) => {
     if (!(target instanceof Element) || !app.contains(target)) return false;
@@ -1652,15 +1909,20 @@ function showCall(s: CallSetup) {
     bgLayer,
     el(
       'header',
-      { className: 'top-bar' },
-      logoButton(t.home, async () => {
-        if (await confirmDialog(t.leaveHomeTitle, t.leaveHomeBody, t.leave)) {
-          exitRoom();
-          goTop();
-        }
-      }),
-      heading,
-      el('div', { className: 'top-actions' }, listenerCount, modeButton, handsButton, copy, themeButton(), infoBtn),
+      { className: 'room-bar' },
+      // The room as the design's host pill: the mark (Home), the room name, LIVE.
+      el(
+        'div',
+        { className: 'host-pill' },
+        logoButton(t.home, async () => {
+          if (await confirmDialog(t.leaveHomeTitle, t.leaveHomeBody, t.leave)) {
+            exitRoom();
+            goTop();
+          }
+        }),
+        el('div', { className: 'host-meta' }, heading, liveLine),
+      ),
+      el('div', { className: 'top-actions' }, listenerCount, modeButton, handsButton, copy, infoBtn),
     ),
     el(
       'section',
@@ -2662,28 +2924,41 @@ function showCall(s: CallSetup) {
   }
   leave.onclick = () => {
     exitRoom();
-    app.className = 'start-view';
-    app.replaceChildren(
-      el('header', { className: 'top-bar' }, logoButton(t.home, goTop), el('h1', { className: 'title-large', textContent: t.title })),
-      el(
-        'div',
-        { className: 'start-body' },
-        el('p', { className: 'body-medium', textContent: t.leftCall }),
-        Object.assign(el('button', { className: 'btn filled wide', type: 'button', textContent: t.backHome }), { onclick: () => showStart(null) }),
-      ),
-      sourceLink(),
-    );
+    app.className = 'page-view left-view';
+    const settings = settingsSheet();
+    const { bar, col } = pageShell(settings);
+    const back = el('button', { className: 'start-pill', id: 'back-home', type: 'button' }, el('span', { textContent: t.backHome }), icon('arrow_forward'));
+    back.onclick = () => showTop();
+    col.append(el('section', { className: 'leave-body' }, el('h1', { className: 'hero-title', textContent: t.leftCall }), back), domainFooter());
+    app.replaceChildren(bar, col, settings.root);
   };
   addEventListener('pagehide', doLeave);
   renderSelf(call.selfView());
+
+  // The host's start-step choices (詳細設定): tips with the typed address, and the camera.
+  if (s.hostStart?.tips) {
+    const ln = s.hostStart.tips.address;
+    tipChoice = 'typed';
+    void fetchPayParams(ln, (u, i) => fetch(u, i))
+      .then((params) => {
+        if (leftRoom) return;
+        const nostrLogin = s.login && s.login.method !== 'bluesky' ? s.login : null;
+        call.setTipTarget({ ln, p: nostrLogin ? nostrLogin.pubkey : call.pubkey, ...(params.nostrPubkey ? { zapper: params.nostrPubkey } : {}) });
+      })
+      .catch((e) => {
+        console.warn('tip address', e);
+        showToast(tipErrorText(e), true);
+      });
+  }
+  if (s.hostStart?.camera) camera.click();
 }
 
 function route() {
   const hash = location.hash;
-  if (!hash || hash === '#') return showStart(null);
+  if (!hash || hash === '#') return showTop();
   const link = parseRoomFragment(hash);
-  if (!link) return showStart(null, t.badLink);
-  showStart(link);
+  if (!link) return showTop(t.badLink);
+  showJoin(link);
 }
 
 addEventListener('hashchange', () => {

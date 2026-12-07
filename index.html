@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="theme-color" content="#141218" />
+    <meta name="theme-color" content="#131115" />
     <script>
       // Theme before the first paint (see src/theme.ts): the saved choice, else the OS setting.
       (function () {
@@ -12,7 +12,7 @@
           var p = localStorage.getItem('getupcha:theme');
           var dark = p === 'dark' || (p !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
           document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-          document.querySelector('meta[name="theme-color"]').content = dark ? '#141218' : '#fef7ff';
+          document.querySelector('meta[name="theme-color"]').content = dark ? '#131115' : '#f7f5f8';
         } catch (e) {}
       })();
     </script>

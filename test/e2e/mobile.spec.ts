@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { startTestRelay, type TestRelay } from './relay';
-import { approveHand, sendChat } from './ui';
+import { approveHand, sendChat, openAdvanced, toStartStep } from './ui';
 
 // Phone layout (390×844): one screen without scrolling, the solo host centred, mic off at start, labelled icon buttons.
 let relay: TestRelay;
@@ -26,6 +26,7 @@ async function openPhone(browser: Browser, name: string, url = './'): Promise<Pa
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message));
   await page.goto(url);
+  if (!new URL(page.url()).hash) await toStartStep(page);
   return page;
 }
 
@@ -41,11 +42,26 @@ async function expectIconButtonsLabelled(page: Page) {
   expect(unlabelled).toEqual([]);
 }
 
-test('phone: the join screen fits one screen with the main choices', async ({ browser }) => {
+test('phone: the top, the start step and the join screen each fit one screen with the main action', async ({ browser }) => {
+  const ctx = await browser.newContext({ viewport: PHONE });
+  const top = await ctx.newPage();
+  await top.goto('./');
+  for (const id of ['#start-cta', '#join-link-button', '#settings-button']) await expect(top.locator(id)).toBeInViewport({ ratio: 1 });
+  expect(await noVerticalScroll(top)).toBe(true);
+  await expectIconButtonsLabelled(top);
+  await ctx.close();
+
   const host = await openPhone(browser, 'Pia');
-  for (const id of ['#name', '#join-guest', '#mode-picker', '#bg-open', '#go']) await expect(host.locator(id)).toBeInViewport({ ratio: 1 });
+  for (const id of ['#room-name', '#name', '#go', '#advanced > summary']) await expect(host.locator(id)).toBeInViewport({ ratio: 1 });
   expect(await noVerticalScroll(host)).toBe(true);
   await expectIconButtonsLabelled(host);
+  await host.click('#go');
+  await expect(host.locator('#leave')).toBeVisible();
+  const sam = await openPhone(browser, 'Sam', host.url());
+  for (const id of ['#room-title', '#name', '#go']) await expect(sam.locator(id)).toBeInViewport({ ratio: 1 });
+  await expect(sam.locator('#room-host')).toBeVisible({ timeout: 20_000 });
+  expect(await noVerticalScroll(sam)).toBe(true);
+  await expectIconButtonsLabelled(sam);
 });
 
 test('phone: host alone is at the top, centred and muted; with a speaker and chat inline there is still no scroll', async ({ browser }) => {
@@ -59,7 +75,7 @@ test('phone: host alone is at the top, centred and muted; with a speaker and cha
   // The solo host tile is horizontally centred, at the top under the top bar; the chat is below it.
   const box = (await host.locator('#local-tile').boundingBox())!;
   expect(Math.abs(box.x + box.width / 2 - PHONE.width / 2)).toBeLessThanOrEqual(4);
-  const topBar = (await host.locator('.top-bar').boundingBox())!;
+  const topBar = (await host.locator('.room-bar').boundingBox())!;
   expect(box.y).toBeGreaterThanOrEqual(topBar.y + topBar.height);
   expect(box.y).toBeLessThan(PHONE.height * 0.25);
   await expect(host.locator('#chat-log')).toBeVisible();

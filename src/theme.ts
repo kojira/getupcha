@@ -7,8 +7,8 @@ export type Theme = 'light' | 'dark';
 /** localStorage key (index.html reads the same key before the CSS paints). */
 export const THEME_KEY = 'getupcha:theme';
 
-/** `<meta name="theme-color">` per scheme: the M3 surface colour of each. */
-export const THEME_COLORS: Record<Theme, string> = { light: '#fef7ff', dark: '#141218' };
+/** `<meta name="theme-color">` per scheme: the page colour (--bg-page) of each. */
+export const THEME_COLORS: Record<Theme, string> = { light: '#f7f5f8', dark: '#131115' };
 
 const ORDER: ThemePref[] = ['system', 'light', 'dark'];
 

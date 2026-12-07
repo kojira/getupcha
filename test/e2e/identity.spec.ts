@@ -2,7 +2,7 @@ import { expect, test, type Browser, type BrowserContext, type Locator, type Pag
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { npubEncode } from 'nostr-tools/nip19';
 import { startTestRelay, type TestRelay } from './relay';
-import { approveHand, sendChat } from './ui';
+import { approveHand, sendChat, openAdvanced, toStartStep } from './ui';
 
 // Logins over a local relay only (it demands NIP-42 AUTH like n.kojira.io). No public relays.
 // Nostr: a fake window.nostr (NIP-07) backed by a nostr-tools key.
@@ -39,6 +39,7 @@ async function openPage(ctx: BrowserContext, name: string, url = './'): Promise<
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message));
   await page.goto(url);
+  if (!new URL(page.url()).hash) await toStartStep(page);
   return page;
 }
 
@@ -82,6 +83,7 @@ test('Nostr (NIP-07): others see the kind 0 name/icon (account in the tooltip) f
   const alice = await openPage(aliceCtx, 'Typed', invite);
   // Guest is the default; logging in is optional.
   await expect(alice.locator('#join-guest')).toBeChecked();
+  await openAdvanced(alice);
   await alice.locator('#logins summary').click();
   await expect(alice.locator('#login-nostr')).toBeVisible();
   await alice.click('#login-nostr');
@@ -143,6 +145,8 @@ test('Nostr (NIP-07): others see the kind 0 name/icon (account in the tooltip) f
   // Log out: the next room is joined as a guest.
   await alice.click('#leave');
   await alice.click('text=/Back to start|最初に戻る/');
+  await alice.click('#start-cta');
+  await openAdvanced(alice);
   await expect(alice.locator('#join-account')).toBeChecked();
   await alice.click('#logout');
   await expect(alice.locator('#join-account')).toHaveCount(0);
@@ -158,6 +162,7 @@ test('Nostr: no kind 0 on the room relays → verified, with the typed name', as
   const ctx = await newContext(browser, 'Typed Name');
   await fakeNip07(ctx, Buffer.from(accountSk).toString('hex'));
   const p = await openPage(ctx, 'Typed Name', host.url());
+  await openAdvanced(p);
   await p.locator('#logins summary').click();
   await p.click('#login-nostr');
   await p.click('#go');
@@ -172,12 +177,14 @@ test('anonymous room: the account is revealed only with the first chat', async (
   const accountSk = generateSecretKey();
   const hostCtx = await newContext(browser, 'Ann');
   const host = await openPage(hostCtx, 'Ann');
+  await openAdvanced(host);
   await host.check('#mode-anonymous');
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();
   const ctx = await newContext(browser, 'Quiet');
   await fakeNip07(ctx, Buffer.from(accountSk).toString('hex'));
   const p = await openPage(ctx, 'Quiet', host.url());
+  await openAdvanced(p);
   await p.locator('#logins summary').click();
   await p.click('#login-nostr');
   await p.click('#go');
@@ -202,6 +209,7 @@ test('Bluesky (stubbed OAuth, mocked plc/PDS/AppView): others see the account na
   const records = new Map<string, any>();
   const hostCtx = await newContext(browser, 'Host');
   const host = await openPage(hostCtx, 'Host');
+  await openAdvanced(host);
   await host.check('#mode-anonymous');
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();
@@ -251,6 +259,7 @@ test('Bluesky (stubbed OAuth, mocked plc/PDS/AppView): others see the account na
     };
   }, did);
   const alice = await openPage(aliceCtx, 'Typed', invite);
+  await openAdvanced(alice);
   await alice.locator('#logins summary').click();
   await alice.fill('#bsky-handle', 'alice.test');
   await alice.click('#login-bluesky');
@@ -310,6 +319,6 @@ test('Bluesky OAuth return: the room link survives the redirect and is not sent 
   await p2.goto(new URL('./#state=abc&iss=https%3A%2F%2Fbsky.social&code=xyz', invite).href);
   // The login cannot complete here (no real provider), but the room link must come back.
   await expect.poll(() => p2.evaluate(() => location.hash), { timeout: 15_000 }).toBe(hash);
-  await expect(p2.locator('#go')).toHaveText(/Join and listen|参加して聴く/);
+  await expect(p2.locator('#go')).toHaveText(/^(Join|参加する)$/);
   for (const u of requests) expect(u).not.toContain(hash.slice(1, 20));
 });

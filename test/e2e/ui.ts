@@ -15,3 +15,15 @@ export async function approveHand(host: Page, who: string | Locator) {
   await row.locator('.approve').click();
   if (await host.locator('#hands-sheet').isVisible()) await host.click('#hands-sheet-close');
 }
+
+/** The top screen's 「配信をはじめる」: on to the start step (no room link in the address bar). */
+export async function toStartStep(page: Page) {
+  await page.click('#start-cta');
+  await expect(page.locator('#go')).toBeVisible();
+}
+
+/** Opens 「詳細設定」 on the start step or the join screen (name visibility, background, login, tips). */
+export async function openAdvanced(page: Page) {
+  const advanced = page.locator('#advanced');
+  if ((await advanced.getAttribute('open')) === null) await advanced.locator(':scope > summary').click();
+}

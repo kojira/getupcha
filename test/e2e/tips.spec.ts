@@ -4,6 +4,7 @@ import type { Event } from 'nostr-tools/core';
 import { startTestRelay, type TestRelay } from './relay';
 import { fakeBolt11 } from '../support/bolt11';
 import { sha256Hex } from '../../src/tips';
+import { openAdvanced, toStartStep } from './ui';
 
 // Lightning tips over a local relay only. The receiver's wallet provider is a
 // page.route mock (no real LNURL server), WebLN is a fake `window.webln`, and
@@ -100,6 +101,7 @@ async function openPage(ctx: BrowserContext, name: string, url = './'): Promise<
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message));
   await page.goto(url);
+  if (!new URL(page.url()).hash) await toStartStep(page);
   return page;
 }
 
@@ -135,6 +137,7 @@ test('zap: a Nostr host takes tips at its kind 0 lud16; a listener zaps with Web
   const hostCtx = await newContext(browser, 'Host', w);
   await fakeNip07(hostCtx, hostAccount);
   const host = await openPage(hostCtx, 'Host');
+  await openAdvanced(host);
   await host.locator('#logins summary').click();
   await host.click('#login-nostr');
   await host.click('#go');
@@ -151,6 +154,7 @@ test('zap: a Nostr host takes tips at its kind 0 lud16; a listener zaps with Web
     relay.inject(receiptFor(w.zapRequests.at(-1)!));
   });
   const alice = await openPage(aliceCtx, 'Alice', invite);
+  await openAdvanced(alice);
   await alice.locator('#logins summary').click();
   await alice.click('#login-nostr');
   await alice.click('#go');

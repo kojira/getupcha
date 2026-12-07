@@ -1,7 +1,7 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { cartoonPng, gradientPng } from './png';
 import { startTestRelay, type TestRelay } from './relay';
-import { approveHand } from './ui';
+import { approveHand, openAdvanced, toStartStep } from './ui';
 
 // Room background: the host picks it, everyone (listeners over the feed link,
 // speakers over the mesh link) shows the same verified image; removing it clears it for everyone; late joiners get it.
@@ -26,6 +26,7 @@ async function openPage(browser: Browser, name: string, url = './'): Promise<Pag
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message));
   await page.goto(url);
+  if (!new URL(page.url()).hash) await toStartStep(page);
   return page;
 }
 
@@ -122,8 +123,10 @@ test('the host sets a background; a listener and a speaker show the same one; re
 test('a background picked on the create screen is there from the start', async ({ browser }) => {
   const host = await openPage(browser, 'Hana');
   // A visible row on the create screen, not hidden in Settings; it opens the background sheet.
+  await openAdvanced(host);
   await expect(host.locator('#bg-start-row')).toBeVisible();
   await expect(host.locator('#bg-row-thumb')).toBeHidden();
+  await openAdvanced(host);
   await host.click('#bg-open');
   await expect(host.locator('#bg-sheet')).toBeVisible();
   await expect(host.locator('#bg-choose')).toBeVisible();
@@ -297,6 +300,7 @@ test('crop: the host crops a square image to its top-left quadrant; a listener g
 
 test('pre-broadcast: crop + whole + scrim set on the create screen (with the room preview); a joining listener sees them', async ({ browser }) => {
   const host = await openPage(browser, 'Hana');
+  await openAdvanced(host);
   await host.click('#bg-open');
   await expect(host.locator('#bg-look')).toBeVisible();
   await host.setInputFiles('#bg-file', { name: 'cat.png', mimeType: 'image/png', buffer: cartoonPng(800) });

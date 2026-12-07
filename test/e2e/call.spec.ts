@@ -2,7 +2,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { SIGNAL_KIND, deriveRoomKeys, encryptSignal, parseRoomFragment } from '../../src/room';
 import { startTestRelay, type TestRelay } from './relay';
-import { approveHand, sendChat } from './ui';
+import { approveHand, sendChat, openAdvanced, toStartStep } from './ui';
 
 let relay: TestRelay;
 
@@ -28,6 +28,7 @@ async function openPage(browser: Browser, name: string, url = './'): Promise<Pag
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message));
   await page.goto(url);
+  if (!new URL(page.url()).hash) await toStartStep(page);
   return page;
 }
 
@@ -225,6 +226,7 @@ test('a listener with no direct path to the host: auto-retry ("Still connecting�
 /** The host creates a room with the given visibility mode; returns the host page and the invite link. */
 async function startRoom(browser: Browser, name: string, mode: 'named-host' | 'named-everyone' | 'anonymous') {
   const host = await openPage(browser, name);
+  await openAdvanced(host);
   await host.check(`#mode-${mode}`);
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();
@@ -240,9 +242,9 @@ test('anonymous room: the host sees only a count until a listener chats', async 
     // The mode is shown before joining.
     await expect(p.locator('#mode-info')).toHaveAttribute('data-mode', 'anonymous');
     await expect(p.locator('#mode-note')).toHaveText(/Nobody sees your name|コメントや挙手をするまで/);
-    await p.click('#info-button');
+    await p.click('#settings-button');
     await expect(p.locator('#ip-note')).toBeVisible();
-    await p.click('#info-sheet-close');
+    await p.click('#settings-sheet-close');
     await p.click('#go');
     pages.push(p);
   }
@@ -369,7 +371,7 @@ test('approve puts the person on stage at once: invited → Connecting… → li
 test('room name: from the host hello (not in the short link), shown before joining and as the title', async ({ browser }) => {
   const host = await openPage(browser, 'Ren');
   // No name: the default title.
-  await expect(host.locator('#room-title')).toHaveText(/^(GetupCha!|ゲラっちゃ！)$/);
+  expect(await host.title()).toMatch(/^(GetupCha!|ゲラっちゃ！)$/);
   await host.fill('#room-name', '金曜夜 <b>talk</b>');
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();

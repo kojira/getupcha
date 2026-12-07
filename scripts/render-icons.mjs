@@ -20,7 +20,7 @@ for (const [file, size, pad] of [
   ['public/icon-192.png', 192, 0],
   ['public/icon-512.png', 512, 0],
 ]) {
-  const bg = pad ? '#1f1830' : 'transparent';
+  const bg = pad ? '#e02635' : 'transparent';
   const inner = Math.round(size * (1 - 2 * pad));
   await page.setViewportSize({ width: size, height: size });
   await page.setContent(

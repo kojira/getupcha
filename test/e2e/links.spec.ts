@@ -2,6 +2,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { SIGNAL_KIND, deriveRoomKeys, encodeSecret, encryptSignal, formatRoomFragment, hostFingerprint, newRoomSecret, type RoomKeys } from '../../src/room';
 import { startTestRelay, type TestRelay } from './relay';
+import { openAdvanced, toStartStep } from './ui';
 
 // Short (v2) links, the read-only room info before joining, and old (v1) links. Local relay only.
 let relay: TestRelay;
@@ -25,6 +26,7 @@ async function openPage(browser: Browser, name: string, url = './', opts: { time
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message));
   await page.goto(url);
+  if (!new URL(page.url()).hash) await toStartStep(page);
   return page;
 }
 
@@ -50,6 +52,7 @@ async function injectUntil(make: () => unknown, done: () => Promise<void>) {
 test('a v2 link shows the room name, mode and host before joining, and the join screen sends nothing', async ({ browser }) => {
   const host = await openPage(browser, 'Hana');
   await host.fill('#room-name', '金曜夜 <b>talk</b>');
+  await openAdvanced(host);
   await host.check('#mode-named-everyone');
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();
@@ -71,9 +74,9 @@ test('a v2 link shows the room name, mode and host before joining, and the join 
   // Read-only: the host does not see Sue until she joins.
   await sue.waitForTimeout(1500);
   await expect(host.locator('#listener-count')).toHaveText(/0/);
-  await sue.click('#info-button');
+  await sue.click('#settings-button');
   await expect(sue.locator('#peek-note')).toBeVisible();
-  await sue.click('#info-sheet-close');
+  await sue.click('#settings-sheet-close');
 
   // Joining reuses what the join screen learned; the peek's subscription is closed.
   await sue.click('#go');
@@ -133,7 +136,7 @@ test('a link with no host shows the ended state on the join screen; Keep waiting
   await expect(max.locator('#room-peek-status')).toBeVisible();
   await expect(max.locator('#host-ended')).toBeVisible({ timeout: 10_000 });
   await max.click('#back-to-top');
-  await expect(max.locator('#room-name')).toBeVisible();
+  await expect(max.locator('#start-cta')).toBeVisible();
   expect(new URL(max.url()).hash).toBe('');
 });
 

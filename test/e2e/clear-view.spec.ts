@@ -1,7 +1,7 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { cartoonPng } from './png';
 import { startTestRelay, type TestRelay } from './relay';
-import { sendChat } from './ui';
+import { sendChat, openAdvanced, toStartStep } from './ui';
 
 // Clear view (per viewer, local only): the eye button, a short tap on an empty part of the chat, or "h" hides the chat
 // section and the scrim; a scroll or a tap on a message does not; chat arriving meanwhile counts on the button.
@@ -26,6 +26,7 @@ async function openPage(browser: Browser, name: string, url = './', touch = fals
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message));
   await page.goto(url);
+  if (!new URL(page.url()).hash) await toStartStep(page);
   return page;
 }
 

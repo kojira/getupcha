@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { startTestRelay, type TestRelay } from './relay';
-import { approveHand } from './ui';
+import { approveHand, openAdvanced, toStartStep } from './ui';
 
 // Video broadcast (#12): the host's camera goes to listeners on the feed and fills the whole room (live-stream layout)
 // while the host chooses full screen; the host can switch to a stage tile and back, and switch cameras (replaceTrack).
@@ -25,6 +25,7 @@ async function openPage(browser: Browser, name: string, url = './', touch = fals
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message));
   await page.goto(url);
+  if (!new URL(page.url()).hash) await toStartStep(page);
   return page;
 }
 
@@ -100,7 +101,7 @@ test('host video: full screen for listeners by default, the host toggles tiles, 
   await expect(lia.locator('#controls')).toBeVisible();
   // White text over the video in both schemes (the overlays use the dark colour roles).
   const titleColor = await lia.evaluate(() => getComputedStyle(document.getElementById('room-title')!).color);
-  expect(titleColor).toBe('rgb(230, 224, 233)');
+  expect(titleColor).toBe('rgb(255, 255, 255)');
   // Tapping the full-screen video does not open the old in-page full screen.
   await lia.locator('.tile.stage-video video').click({ force: true });
   await expect(lia.locator('.tile.fullscreen')).toHaveCount(0);
@@ -108,7 +109,7 @@ test('host video: full screen for listeners by default, the host toggles tiles, 
   // Clear view: only the video (and the eye button to come back).
   await lia.click('#clear-view');
   await expect(lia.locator('#chat-input')).not.toBeVisible();
-  await expect(lia.locator('.top-bar')).toHaveCSS('visibility', 'hidden');
+  await expect(lia.locator('.room-bar')).toHaveCSS('visibility', 'hidden');
   await expect(lia.locator('#clear-view')).toBeVisible();
   await expect.poll(() => stageVideo(lia)).toMatchObject({ w: 390, h: 844 });
   await lia.click('#clear-view');

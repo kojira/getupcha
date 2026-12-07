@@ -45,6 +45,7 @@ async function openControlled(ctx: BrowserContext, url = './'): Promise<Page> {
 async function hostRoom(browser: Browser): Promise<{ page: Page; invite: string }> {
   const page = await (await newContext(browser, 'Hana')).newPage();
   await page.goto('./');
+  await page.click('#start-cta');
   await page.click('#go');
   await expect(page.locator('#leave')).toBeVisible();
   return { page, invite: page.url() };
@@ -80,7 +81,8 @@ test('offline, the top screen still opens', async ({ browser }) => {
   const page = await openControlled(ctx);
   await ctx.setOffline(true);
   await page.reload();
-  await expect(page.locator('#go')).toBeVisible();
+  await expect(page.locator('#start-cta')).toBeVisible();
+  await page.click('#join-link-button');
   await expect(page.locator('#paste-link')).toBeVisible();
   // A path outside the shell is not served from the cache.
   const res = await page.evaluate(() => fetch('/og.png').then((r) => r.status, () => 'network error'));
@@ -93,6 +95,9 @@ test('paste a room link (v2 and v1) on the top screen and join; the secret stays
   const host = await hostRoom(browser);
   const ctx = await newContext(browser, 'Sue');
   const page = await openControlled(ctx);
+  // リンクで参加 opens the paste sheet.
+  await page.click('#join-link-button');
+  await expect(page.locator('#paste-sheet')).toBeVisible();
   await expect(page.locator('#paste-link')).toHaveAttribute('aria-label', /Room link|ルームのリンク/);
 
   // Not a room link: an error, no navigation.
@@ -108,6 +113,7 @@ test('paste a room link (v2 and v1) on the top screen and join; the secret stays
   await expect(page.locator('#room-title')).toHaveText('Old room');
   expect(new URL(page.url()).hash).toBe(v1);
   await page.goBack();
+  await page.click('#join-link-button');
   await expect(page.locator('#paste-link')).toBeVisible();
 
   // The host's v2 link, as copied: join and listen.
@@ -130,6 +136,7 @@ test('an update waits: no prompt and no reload in a room; after leaving, "Update
   const ctx = await newContext(browser, 'Hana');
   const page = await openControlled(ctx);
   const oldScript = await page.evaluate(() => navigator.serviceWorker.controller!.scriptURL);
+  await page.click('#start-cta');
   await page.click('#go');
   await expect(page.locator('#leave')).toBeVisible();
   await page.evaluate(() => ((window as any).__noReload = true));
@@ -153,7 +160,7 @@ test('an update waits: no prompt and no reload in a room; after leaving, "Update
   await expect(page.locator('#update-snackbar')).toBeVisible();
   await expect(page.locator('#update-snackbar-text')).toHaveText(/Update available|更新があります/);
   await Promise.all([page.waitForEvent('load'), page.click('#update-snackbar-action')]);
-  await expect(page.locator('#go')).toBeVisible();
+  await expect(page.locator('#start-cta')).toBeVisible();
   expect(await page.evaluate(() => (window as any).__noReload)).toBeUndefined();
   // The new version is active and the old cache is gone.
   await expect.poll(async () => (await caches_()).every((k) => k.endsWith('-next'))).toBe(true);
@@ -183,6 +190,7 @@ test('screen wake lock: requested in the room, re-acquired on visibilitychange, 
   const page = await ctx.newPage();
   await page.goto('./');
   expect(await page.evaluate(() => (window as any).__wakeLog)).toEqual([]);
+  await page.click('#start-cta');
   await page.click('#go');
   await expect(page.locator('#leave')).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__wakeLog)).toEqual(['request:screen']);
@@ -214,6 +222,7 @@ test('a room link launched into the installed app: opens on the top screen; in a
   expect(new URL(page.url()).hash).toBe(other);
 
   await page.click('#home-logo');
+  await page.click('#start-cta');
   await page.click('#go');
   await expect(page.locator('#leave')).toBeVisible();
   const own = new URL(page.url()).hash;
@@ -239,6 +248,8 @@ test('install: the top screen shows the install button once the browser offers i
   const ctx = await newContext(browser, 'Sue');
   const page = await ctx.newPage();
   await page.goto('./');
+  // In the settings sheet, only while the browser offers it.
+  await page.click('#settings-button');
   await expect(page.locator('#install-button')).toBeHidden();
   await page.evaluate(() => {
     const e = new Event('beforeinstallprompt', { cancelable: true }) as any;
@@ -265,7 +276,7 @@ test('iOS Safari (not installed): a dismissible Add to Home Screen hint; not in 
   await page.click('#ios-hint-close');
   await expect(page.locator('#ios-install-hint')).toHaveCount(0);
   await page.reload();
-  await expect(page.locator('#go')).toBeVisible();
+  await expect(page.locator('#start-cta')).toBeVisible();
   await expect(page.locator('#ios-install-hint')).toHaveCount(0);
   await ctx.close();
 
@@ -273,7 +284,7 @@ test('iOS Safari (not installed): a dismissible Add to Home Screen hint; not in 
   const ctx2 = await newContext(browser, 'Sue', { userAgent: chrome });
   const page2 = await ctx2.newPage();
   await page2.goto('./');
-  await expect(page2.locator('#go')).toBeVisible();
+  await expect(page2.locator('#start-cta')).toBeVisible();
   await expect(page2.locator('#ios-install-hint')).toHaveCount(0);
   await ctx2.close();
 });

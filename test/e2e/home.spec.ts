@@ -2,6 +2,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { formatRoomFragment, hostFingerprint, newRoomSecret } from '../../src/room';
 import { startTestRelay, type TestRelay } from './relay';
+import { openAdvanced, toStartStep } from './ui';
 
 // The app mark (Home) in every top bar, and the "ended or not started yet" state for listeners.
 let relay: TestRelay;
@@ -24,23 +25,38 @@ async function openPage(browser: Browser, name: string, url = './', timeouts?: o
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message));
   await page.goto(url);
+  if (!new URL(page.url()).hash) await toStartStep(page);
   return page;
 }
 
-/** The logo is the first thing in the top bar, at its left edge, with the Home label. */
+/** The logo (Home) is the first thing in the top bar, at its left edge, before the title; the round mark is 28–34px. */
 async function expectLogoTopLeft(page: Page) {
   const logo = page.locator('#home-logo');
   await expect(logo).toBeVisible();
   await expect(logo).toHaveAttribute('aria-label', /^(Home|トップへ)$/);
-  expect(await page.locator('.top-bar > :first-child').getAttribute('id')).toBe('home-logo');
-  const box = (await logo.boundingBox())!;
-  const title = (await page.locator('#room-title').boundingBox())!;
-  expect(box.x).toBeLessThan(16);
-  expect(box.y).toBeLessThan(16);
-  expect(box.x + box.width).toBeLessThanOrEqual(title.x);
-  const mark = (await logo.locator('svg').boundingBox())!;
-  expect(mark.width).toBeGreaterThanOrEqual(32);
+  const firstInBar = await page.evaluate(() => {
+    const bar = document.querySelector('.top-bar, .room-bar')!;
+    return bar.querySelector('button')?.id;
+  });
+  expect(firstInBar).toBe('home-logo');
+  const mark = (await logo.locator('.brand-mark').boundingBox())!;
+  expect(mark.x).toBeLessThan(24);
+  expect(mark.y).toBeLessThan(24);
+  expect(mark.width).toBeGreaterThanOrEqual(28);
   expect(mark.width).toBeLessThanOrEqual(36);
+  const title = page.locator('#room-title');
+  if (await title.isVisible()) {
+    const tb = (await title.boundingBox())!;
+    if (Math.abs(tb.y - mark.y) < 20) expect(mark.x + mark.width).toBeLessThanOrEqual(tb.x);
+  }
+}
+
+/** The top screen (the design): the primary 配信をはじめる and リンクで参加, no forms. */
+async function expectTop(page: Page) {
+  await expect(page.locator('#start-cta')).toBeVisible();
+  await expect(page.locator('#join-link-button')).toBeVisible();
+  await expect(page.locator('#room-name')).toHaveCount(0);
+  await expect(page.locator('#go')).toHaveCount(0);
 }
 
 /** A room link whose host never shows up. */
@@ -51,11 +67,22 @@ function orphanLink() {
 
 test('the logo on the start screen with a room link goes to the top (create mode, no hash)', async ({ browser }) => {
   const page = await openPage(browser, 'Ann', orphanLink());
-  await expect(page.locator('#go')).toHaveText(/Join and listen|参加/);
+  await expect(page.locator('#go')).toHaveText(/Join|参加/);
   await expectLogoTopLeft(page);
   await page.click('#home-logo');
+  await expectTop(page);
+  await expectLogoTopLeft(page);
+  // 配信をはじめる → the start step: room name and your name; the rest under 詳細設定.
+  await page.click('#start-cta');
   await expect(page.locator('#room-name')).toBeVisible();
+  await expect(page.locator('#name')).toBeVisible();
+  await expect(page.locator('#mode-picker')).toBeHidden();
+  await page.click('#advanced > summary');
   await expect(page.locator('#mode-picker')).toBeVisible();
+  await expect(page.locator('#join-guest')).toBeChecked();
+  await expect(page.locator('#bg-open')).toBeVisible();
+  await expect(page.locator('#start-tips')).not.toBeChecked();
+  await expectLogoTopLeft(page);
   expect(new URL(page.url()).hash).toBe('');
 });
 
@@ -79,7 +106,7 @@ test('in a room the logo asks first: Cancel stays, confirming leaves to the top'
 
   await listener.click('#home-logo');
   await listener.click('#confirm-ok');
-  await expect(listener.locator('#room-name')).toBeVisible();
+  await expectTop(listener);
   await expect(listener.locator('#leave')).toHaveCount(0);
   expect(new URL(listener.url()).hash).toBe('');
   // It was the normal leave: the host no longer counts this listener.
@@ -99,7 +126,7 @@ test('a listener whose host closes the page sees the ended state; Back to top go
   await expect(listener.locator('#host-ended-text')).toHaveText(/This broadcast has ended or hasn't started yet|この配信は終了したか、まだ始まっていません/);
   await expect(listener.locator('#keep-waiting')).toBeVisible();
   await listener.click('#back-to-top');
-  await expect(listener.locator('#room-name')).toBeVisible();
+  await expectTop(listener);
   expect(new URL(listener.url()).hash).toBe('');
 });
 
