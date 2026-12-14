@@ -191,10 +191,10 @@ test('fit and scrim: the host picks a square image, Whole + light scrim; a liste
   await host.click('#bg-sheet-close');
 
   await expectBackground(lia, hash);
-  await expect.poll(async () => (await layerLook(lia)).fit, { timeout: 20_000 }).toBe('contain');
+  // Fit and scrim are two changes (two hellos): wait until the listener shows both.
   const h = await layerLook(host);
+  await expect.poll(() => layerLook(lia), { timeout: 20_000 }).toEqual(h);
   const l = await layerLook(lia);
-  expect(l).toEqual(h);
   expect(l).toMatchObject({ size: 'contain', repeat: 'no-repeat', scrim: 'light' });
   expect(l.colour).not.toBe('rgba(0, 0, 0, 0)'); // letterbox fill from the host
   const medium = await lia.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--room-bg-scrim-medium').trim());
