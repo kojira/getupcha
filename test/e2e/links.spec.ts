@@ -75,7 +75,6 @@ test('a v2 link shows the room name, mode and host before joining, and the join 
   await sue.waitForTimeout(1500);
   await expect(host.locator('#listener-count')).toHaveText(/0/);
   await sue.click('#settings-button');
-  await expect(sue.locator('#peek-note')).toBeVisible();
   await sue.click('#settings-sheet-close');
 
   // Joining reuses what the join screen learned; the peek's subscription is closed.

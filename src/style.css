@@ -432,7 +432,6 @@ label.radio .icon { width: 16px; height: 16px; color: var(--ink-secondary); }
 .mode-picker { display: grid; gap: 2px; }
 .mode-info { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin: 0; }
 .mode-info #mode-note { color: var(--ink-secondary); }
-.mode-info #ip-note { flex-basis: 100%; margin: 0; }
 .mode-info[data-mode='anonymous'] #mode-badge { color: var(--ink-primary); }
 .identity .row { margin-top: var(--sp-1); }
 .identity .logins { margin-top: var(--sp-1); }
@@ -898,5 +897,4 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; gap:
 .live-join { flex: none; min-height: var(--touch); gap: 4px; }
 .live-join .icon { width: 15px; height: 15px; }
 .live-status { text-align: center; margin: var(--sp-8) 0; }
-.live-note { margin: var(--sp-8) 0 0; }
 #room-visibility { margin: 0; }

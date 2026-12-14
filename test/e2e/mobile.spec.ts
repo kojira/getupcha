@@ -81,10 +81,8 @@ test('phone: host alone is at the top, centred and muted; with a speaker and cha
   await expect(host.locator('#chat-log')).toBeVisible();
   await expect(host.locator('#chat-input')).toBeInViewport({ ratio: 1 });
   // The long texts are not in the first view; they are in the Info sheet.
-  await expect(host.locator('#ip-note')).toBeHidden();
   await expect(host.locator('#identity-line')).toBeHidden();
   await host.click('#info-button');
-  await expect(host.locator('#ip-note')).toBeVisible();
   await expect(host.locator('#chat-note')).toBeVisible();
   await host.click('#info-sheet-close');
 

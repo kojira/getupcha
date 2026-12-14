@@ -582,11 +582,10 @@ function modeIcon(mode: RoomMode): IconName {
   return mode === 'anonymous' ? 'visibility_off' : mode === 'named-everyone' ? 'group' : 'person';
 }
 
-/** The room mode as a badge plus what it means for you; `withIpNote` adds the IP note (Info sheets). */
-function modeInfo(mode: RoomMode, withIpNote: boolean): HTMLElement {
+/** The room mode as a badge plus what it means for you. */
+function modeInfo(mode: RoomMode): HTMLElement {
   const badge = el('span', { className: 'chip static', id: 'mode-badge' }, icon(modeIcon(mode)), modeBadge(mode));
   const box = el('div', { className: 'mode-info', id: 'mode-info' }, badge, el('span', { className: 'body-small', id: 'mode-note', textContent: modeNote(mode) }));
-  if (withIpNote) box.append(el('p', { className: 'body-small muted', id: 'ip-note', textContent: t.ipNote }));
   box.dataset.mode = mode;
   return box;
 }
@@ -951,9 +950,6 @@ function settingsSheet(notes: HTMLElement[] = []): Sheet {
     installButton,
     el('p', { className: 'body-medium', textContent: t.tagline }),
     ...notes,
-    el('p', { className: 'body-small muted', id: 'ip-note', textContent: t.ipNote }),
-    el('p', { className: 'body-small muted', textContent: t.privacy }),
-    el('p', { className: 'body-small muted', id: 'identity-note', textContent: t.identityNote }),
     settingsBody(),
     sourceLink(),
   );
@@ -1184,7 +1180,7 @@ function showLive() {
   app.replaceChildren();
   app.className = 'page-view live-view';
   setRoomTitle(null, undefined);
-  const settings = settingsSheet([el('p', { className: 'body-small muted', textContent: t.liveNote })]);
+  const settings = settingsSheet();
   const { bar, col } = pageShell(settings);
   const list = el('ul', { className: 'live-list', id: 'live-list' });
   const status = el('p', { className: 'body-medium muted live-status', id: 'live-status', textContent: t.liveLoading });
@@ -1259,7 +1255,6 @@ function showLive() {
     ),
     list,
     status,
-    el('p', { className: 'body-small muted live-note', id: 'live-note', textContent: t.liveNote }),
     domainFooter(),
   );
   app.append(bar, col, settings.root);
@@ -1415,7 +1410,7 @@ function showJoin(link: RoomLink) {
   app.replaceChildren();
   app.className = 'page-view join-view';
   const hostSession = loadHostSession(link);
-  const settings = settingsSheet([el('p', { className: 'body-small muted', id: 'peek-note', textContent: t.peekNote })]);
+  const settings = settingsSheet();
   const { bar, col } = pageShell(settings);
   const name = nameField();
   const heading = el('h1', { id: 'room-title', className: 'hero-title' });
@@ -1427,7 +1422,7 @@ function showJoin(link: RoomLink) {
   // What the room is, read from the host's signed hello before joining (nothing is sent).
   let preview: RoomPreview | null = null;
   const knownMode = hostSession?.mode ?? (link.v === 1 ? link.mode : undefined);
-  let modeBox: HTMLElement | null = knownMode ? modeInfo(knownMode, false) : null;
+  let modeBox: HTMLElement | null = knownMode ? modeInfo(knownMode) : null;
   const peekStatus = el('p', { className: 'body-small muted', id: 'room-peek-status', textContent: t.connecting });
   const hostLine = el('p', { className: 'body-medium', id: 'room-host', hidden: true });
   const peekBackToTop = el('button', { className: 'btn filled', id: 'back-to-top', type: 'button', textContent: t.backToTop });
@@ -1471,7 +1466,7 @@ function showJoin(link: RoomLink) {
       hostLine.textContent = p.hostName ? t.roomHost(p.hostName) : '';
       hostLine.hidden = !p.hostName;
       if (modeBox?.dataset.mode !== p.mode) {
-        const next = modeInfo(p.mode, false);
+        const next = modeInfo(p.mode);
         if (modeBox) modeBox.replaceWith(next);
         else hostLine.after(next);
         modeBox = next;
@@ -1844,7 +1839,7 @@ function showCall(s: CallSetup) {
   /** who is listening, as far as the room mode lets us know */
   const audienceLine = el('p', { className: 'body-small', id: 'audience', hidden: true });
   let roomMode = s.mode;
-  let modeBox = modeInfo(roomMode, true);
+  let modeBox = modeInfo(roomMode);
   const modeButton = iconButton(modeIcon(roomMode), t.modeDetails(modeBadge(roomMode)), { id: 'mode-button' });
   const uploadLine = el('p', { className: 'body-small muted', id: 'upload', hidden: true });
   const identityLine = el('p', { className: 'body-small', id: 'identity-line', hidden: !s.login });
@@ -1918,7 +1913,6 @@ function showCall(s: CallSetup) {
     audienceLine,
     uploadLine,
     el('p', { className: 'body-small muted', id: 'chat-note', textContent: t.chatNote }),
-    el('p', { className: 'body-small muted', textContent: t.privacy }),
     relayLine,
     el('div', { className: 'settings-row' }, el('span', { textContent: t.theme }), themeButton()),
     sourceLink(),
@@ -2360,7 +2354,7 @@ function showCall(s: CallSetup) {
     if (self.mode !== roomMode) {
       // v1: the host's hello says a stricter mode than the link; v2: the hello sets the mode.
       roomMode = self.mode;
-      const next = modeInfo(roomMode, true);
+      const next = modeInfo(roomMode);
       modeBox.replaceWith(next);
       modeBox = next;
       setIcon(modeButton, modeIcon(roomMode));

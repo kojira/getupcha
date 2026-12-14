@@ -242,9 +242,6 @@ test('anonymous room: the host sees only a count until a listener chats', async 
     // The mode is shown before joining.
     await expect(p.locator('#mode-info')).toHaveAttribute('data-mode', 'anonymous');
     await expect(p.locator('#mode-note')).toHaveText(/Nobody sees your name|コメントや挙手をするまで/);
-    await p.click('#settings-button');
-    await expect(p.locator('#ip-note')).toBeVisible();
-    await p.click('#settings-sheet-close');
     await p.click('#go');
     pages.push(p);
   }
