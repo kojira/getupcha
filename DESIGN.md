@@ -121,7 +121,12 @@ no UI to change it during a broadcast):
   chatted or raised a hand; `raise` always carries it sealed; listener
   offer/answer/ice/bye never carry it. So in named rooms other listeners no
   longer learn a listener's name from the room layer (v2 sent it in clear).
-- An anonymous listener gets a **local-only** label "Listener #a1b2" (first
+- A guest who leaves the name field empty (join screen or start step) is
+  named **ななしさん** ("Anonymous" in English); the field shows it as its
+  placeholder, so joining takes one tap. A logged-in user keeps the account's
+  name.
+- An anonymous listener gets a **local-only** label "ななしさん #a1b2" /
+  "Anonymous #a1b2" (first
   4 hex of its throwaway pubkey) for disambiguation; the host's card shows
   "N anonymous listeners" plus the names it has been sent.
 - **Enforcement is client-side by design.** A host (or a modified host

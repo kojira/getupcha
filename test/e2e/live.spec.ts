@@ -140,5 +140,14 @@ test('public named room: keeps its mode, listed with its badge; the list leads t
   expect(await guest.evaluate(() => (window as any).__nostrCall.selfView().role)).toBe('listener');
   await expect.poll(() => guest.evaluate(() => (window as any).__nostrCall.peerViews().map((p: any) => `${p.link}:${p.state}`)), { timeout: 30_000 }).toEqual(['feed:connected']);
   await expect(host.locator('#audience')).toContainText('Gina', { timeout: 15_000 });
+
+  // A guest who types nothing joins with one tap as ななしさん / Anonymous.
+  const quiet = await openPage(browser, null, './#/live');
+  await quiet.locator('#live-list li', { hasText: 'Talk with names' }).locator('button').click();
+  await expect(quiet.locator('#name')).toHaveValue('');
+  await expect(quiet.locator('#name')).toHaveAttribute('placeholder', /^(Anonymous|ななしさん)$/);
+  await quiet.click('#go');
+  await expect(quiet.locator('#leave')).toBeVisible();
+  await expect(host.locator('#audience')).toContainText(/Anonymous|ななしさん/, { timeout: 15_000 });
   await host.click('#leave');
 });

@@ -545,10 +545,18 @@ function nameField(): HTMLInputElement {
   return el('input', {
     id: 'name',
     value: localStorage.getItem(NAME_KEY) ?? '',
-    placeholder: t.namePlaceholder,
+    placeholder: t.defaultGuestName,
     maxLength: 40,
     autocomplete: 'nickname' as AutoFill,
   });
+}
+
+/** The typed name (remembered), or ななしさん when the field is left empty (not remembered, so it follows the language). */
+function guestName(field: HTMLInputElement): string {
+  const typed = field.value.trim();
+  if (typed) localStorage.setItem(NAME_KEY, typed);
+  else localStorage.removeItem(NAME_KEY);
+  return typed || t.defaultGuestName;
 }
 
 /** The page heading (if any) and document.title: the room name if there is one, else the app title. Text only. */
@@ -1162,7 +1170,7 @@ async function joinFromList(room: LiveRoom, button: HTMLButtonElement) {
   button.disabled = true;
   history.pushState(null, '', location.pathname + location.search + room.fragment);
   if (room.mode !== 'anonymous') return route();
-  const name = localStorage.getItem(NAME_KEY)?.trim() || t.namePlaceholder.replace(/^.*[:：]\s*/, '');
+  const name = localStorage.getItem(NAME_KEY)?.trim() || t.defaultGuestName;
   try {
     await startCall(room.link, name, 'anonymous', '', null, null);
   } catch (e) {
@@ -1346,8 +1354,7 @@ function showCreate(error?: string) {
   );
 
   go.onclick = async () => {
-    const n = name.value.trim() || t.namePlaceholder.replace(/^.*[:：]\s*/, '');
-    localStorage.setItem(NAME_KEY, n);
+    const n = guestName(name);
     let tips: StartTips | null = null;
     if (tipsOn.checked) {
       const ln = cleanLightningAddress(tipsAddress.value);
@@ -1483,8 +1490,7 @@ function showJoin(link: RoomLink) {
   }
 
   go.onclick = async () => {
-    const n = name.value.trim() || t.namePlaceholder.replace(/^.*[:：]\s*/, '');
-    localStorage.setItem(NAME_KEY, n);
+    const n = guestName(name);
     go.disabled = true;
     try {
       await startCall(link, n, 'named-host', '', identity.useAccount(), preview);
