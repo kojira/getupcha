@@ -688,17 +688,17 @@ not show our rooms as broken broadcasts), host opt-in, off by default
 - **Start step**: 公開 / 非公開 (Public / Private), default **非公開**. Private
   is exactly the room as before (link only, nothing is listed). Public shows
   "Anyone can find and join it from the live list".
-- **Public rooms are "Anonymous until posting"** (the mode picker is set to it
-  and disabled while 公開 is chosen). That is the one mode in which a visitor
-  sends no name on join, so anyone from the list can listen without a name or
-  a login; a name goes out only with a chat line or a raised hand, as in any
-  anonymous room.
+- **Public rooms keep the host's room mode** (Anonymous until posting,
+  Names: everyone or Names: host only — the same picker as a private room;
+  公開 does not change or lock it). The listing carries the mode, and the
+  list shows it with the room's own badge (icon + label), so visitors know
+  before joining whether a name will be sent.
 - **Listing event**: kind **31333** (parameterized replaceable; not in the
   registry of kinds; 21333 is our signalling kind), signed by the per-call
   host key, `src/live.ts`:
   - tags: `["d", roomTag]`, `["expiration", created_at + 900]` (NIP-40,
     15 min), `["alt", "GetupCha! public live room listing"]`;
-  - content (JSON): `{"v":1,"status":"live","name":<room name>,"mode":"anonymous","started_at":<unix s>,"url":"https://getupchat.app/#<secret>.<fp>"}`.
+  - content (JSON): `{"v":1,"status":"live","name":<room name>,"mode":<room mode>,"started_at":<unix s>,"url":"https://getupchat.app/#<secret>.<fp>"}`.
     Publishing the join URL (with the secret) is the point of a public room.
   - The host publishes it once a room relay is open (the same signed event
     again to a relay that opens later, which relays dedupe), then a new
@@ -720,7 +720,7 @@ not show our rooms as broken broadcasts), host opt-in, off by default
   refreshes and ended markers arrive on it; no polling). It publishes nothing
   (NIP-42 AUTH with a throwaway key). A local 30 s clock only redraws the
   elapsed time and drops expired entries. Newest first (`started_at`):
-  room name, elapsed time, 参加.
+  room name, elapsed time, the mode badge, 参加.
 - **Checks** (`parseListing`): kind, signature, `d` = 32 hex, an
   `expiration` in the future and at most 15 min after `created_at`, not
   created in the future (120 s skew), content ≤ 1 KB and well-formed,
@@ -730,10 +730,14 @@ not show our rooms as broken broadcasts), host opt-in, off by default
   (60 code points, one line) and is rendered with `textContent`. The newest
   version per `pubkey:d` wins; `ended` hides the room. Only the fragment of
   the URL is used, so a listing cannot send visitors to another site.
-- **Joining from the list**: 参加 goes straight into the room as a listener,
-  as a guest: no join screen and no login prompt (the tap also starts audio
-  on iOS). The saved or default name is only used if the visitor chats or
-  raises a hand.
+- **Joining from the list** never asks for a login:
+  - an *Anonymous until posting* room: 参加 goes straight into the room as a
+    listener, as a guest (no join screen; the tap also starts audio on iOS).
+    The saved or default name is only used if the visitor chats or raises a
+    hand;
+  - a room whose mode sends names (Names: everyone / host only): 参加 opens
+    the normal join screen for that link, where a guest types a name and
+    joins; login stays optional under 詳細設定, exactly as for a shared link.
 - **Relay load**: per public room ≈ 6 listing events/h plus 2 at the end;
   per list viewer one subscription. Strfry (r/x) and n.kojira.io advertise
   NIP-09 and NIP-40.

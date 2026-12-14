@@ -56,6 +56,17 @@ describe('listing events (kind 31333)', () => {
     expect(ended).toMatchObject({ status: 'ended', roomTag: info.roomTag });
   });
 
+  it('keeps the room mode the host chose (public rooms are not forced to anonymous); unknown modes are dropped', async () => {
+    const { sk, info } = await room();
+    for (const mode of ['anonymous', 'named-host', 'named-everyone'] as const) {
+      const r = parseListing(signed(listingTemplate({ ...info, mode }, 'live', NOW), sk), NOW) as LiveRoom;
+      expect(r.mode).toBe(mode);
+    }
+    const bad = listingTemplate(info, 'live', NOW);
+    bad.content = bad.content.replace('"anonymous"', '"secret"');
+    expect(parseListing(signed(bad, sk), NOW)).toBeNull();
+  });
+
   it('cleans the room name (control characters, length limit)', async () => {
     const { sk, info } = await room(undefined, '<b>x</b>\n\u0007' + 'あ'.repeat(100));
     const r = parseListing(signed(listingTemplate(info, 'live', NOW), sk), NOW) as LiveRoom;

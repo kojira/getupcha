@@ -584,7 +584,7 @@ function modeInfo(mode: RoomMode, withIpNote: boolean): HTMLElement {
 }
 
 /** Host create screen: the room mode, fixed once the room starts. */
-function modePicker(): { root: HTMLFieldSetElement; value(): RoomMode; set(mode: RoomMode): void } {
+function modePicker(): { root: HTMLElement; value(): RoomMode } {
   const options: [RoomMode, string][] = [
     ['named-host', t.modeNamedHost],
     ['named-everyone', t.modeNamedEveryone],
@@ -598,9 +598,6 @@ function modePicker(): { root: HTMLFieldSetElement; value(): RoomMode; set(mode:
   return {
     root,
     value: () => ((root.querySelector('input[name=mode]:checked') as HTMLInputElement | null)?.value as RoomMode) ?? 'named-host',
-    set: (mode) => {
-      for (const i of root.querySelectorAll<HTMLInputElement>('input[name=mode]')) i.checked = i.value === mode;
-    },
   };
 }
 
@@ -1155,14 +1152,16 @@ function openLiveList() {
  * entries. No login; nothing is published (AUTH uses a throwaway key).
  */
 /**
- * 参加 on the live list: straight into the room as a guest, no join screen and
- * no login prompt (the tap also starts audio playback on iOS). Public rooms are
- * anonymous until posting, so no name goes out; the typed or default name is
- * used only if the visitor chats or raises a hand.
+ * 参加 on the live list, never with a login prompt. An anonymous-until-posting
+ * room: straight into the room as a guest (the tap also starts audio playback
+ * on iOS); no name goes out until the visitor chats or raises a hand. A room
+ * whose mode needs a name: the normal join screen, where a guest types a name
+ * (login stays optional, as for a link).
  */
 async function joinFromList(room: LiveRoom, button: HTMLButtonElement) {
   button.disabled = true;
   history.pushState(null, '', location.pathname + location.search + room.fragment);
+  if (room.mode !== 'anonymous') return route();
   const name = localStorage.getItem(NAME_KEY)?.trim() || t.namePlaceholder.replace(/^.*[:：]\s*/, '');
   try {
     await startCall(room.link, name, 'anonymous', '', null, null);
@@ -1196,10 +1195,12 @@ function showLive() {
         const dot = el('span', { className: 'mini-live-dot' });
         dot.setAttribute('aria-hidden', 'true');
         const elapsed = el('span', { className: 'live-elapsed body-small', textContent: t.liveElapsed(Math.max(0, Math.floor((now - r.startedAt) / 60))) });
+        const badge = el('span', { className: 'chip static live-mode' }, icon(modeIcon(r.mode)), modeBadge(r.mode));
+        badge.dataset.mode = r.mode;
         const join = el('button', { className: 'btn filled small live-join', type: 'button' }, el('span', { textContent: t.liveJoin }), icon('arrow_forward'));
         join.setAttribute('aria-label', t.liveJoinLabel(name));
         join.onclick = () => void joinFromList(r, join);
-        const li = el('li', { className: 'live-item' }, el('div', { className: 'live-meta' }, title, el('span', { className: 'live-sub' }, dot, elapsed)), join);
+        const li = el('li', { className: 'live-item' }, el('div', { className: 'live-meta' }, title, el('span', { className: 'live-sub' }, dot, elapsed), badge), join);
         li.dataset.room = r.roomTag;
         return li;
       }),
@@ -1276,20 +1277,12 @@ function showCreate(error?: string) {
   const name = nameField();
   const roomNameInput = el('input', { id: 'room-name', placeholder: t.roomNamePlaceholder, maxLength: MAX_ROOM_NAME_LENGTH, autocomplete: 'off' });
   const picker = modePicker();
-  // 公開 / 非公開: private (link only) by default; public lists the room and makes it anonymous until posting.
+  // 公開 / 非公開: private (link only) by default; public lists the room. The room mode is the host's choice either way.
   let listed = false;
   const visibilityNote = el('p', { className: 'body-small muted', id: 'visibility-note', textContent: t.visibilityPrivateNote });
-  const forcedNote = el('p', { className: 'body-small muted', id: 'mode-forced-note', textContent: t.publicForcesAnonymous, hidden: true });
-  picker.root.append(forcedNote);
-  let modeBeforePublic: RoomMode = 'named-host';
   const visibility = segmented('visibility', t.visibility, ['private', 'public'] as const, (v) => (v === 'public' ? ['public', t.visibilityPublic] : ['lock', t.visibilityPrivate]), (v) => {
-    if (listed === (v === 'public')) return;
     listed = v === 'public';
     visibilityNote.textContent = listed ? t.visibilityPublicNote : t.visibilityPrivateNote;
-    if (listed) modeBeforePublic = picker.value();
-    picker.set(listed ? 'anonymous' : modeBeforePublic);
-    picker.root.disabled = listed;
-    forcedNote.hidden = !listed;
   });
   visibility.set('private');
   const identity = identityPanel(() => {});
@@ -1370,7 +1363,7 @@ function showCreate(error?: string) {
     }
     go.disabled = true;
     try {
-      await startCall(null, n, listed ? 'anonymous' : picker.value(), cleanRoomName(roomNameInput.value) ?? '', identity.useAccount(), null, { tips, camera: cameraOn.checked, listed });
+      await startCall(null, n, picker.value(), cleanRoomName(roomNameInput.value) ?? '', identity.useAccount(), null, { tips, camera: cameraOn.checked, listed });
     } catch (e) {
       console.error(e);
       errorBox.textContent = t.micError;

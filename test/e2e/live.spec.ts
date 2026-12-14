@@ -1,6 +1,7 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { LIVE_KIND } from '../../src/live';
 import { startTestRelay, type TestRelay } from './relay';
+import { openAdvanced } from './ui';
 
 // Public rooms: the start step's 公開 / 非公開, the live list (配信を見る, #/live), joining from it as a guest.
 let relay: TestRelay;
@@ -27,7 +28,7 @@ async function openPage(browser: Browser, name: string | null, url = './'): Prom
   return page;
 }
 
-async function startRoom(host: Page, roomName: string, publicRoom: boolean) {
+async function startRoom(host: Page, roomName: string, publicRoom: boolean, mode?: 'anonymous' | 'named-host' | 'named-everyone') {
   await host.click('#start-cta');
   await expect(host.locator('#visibility-private')).toBeChecked();
   await expect(host.locator('#visibility-note')).toHaveText(/link|リンク/);
@@ -36,6 +37,12 @@ async function startRoom(host: Page, roomName: string, publicRoom: boolean) {
     await host.locator('label[for="visibility-public"]').click();
     await expect(host.locator('#visibility-note')).toHaveText(/Anyone can find|誰でも一覧から/);
   }
+  if (mode) {
+    await openAdvanced(host);
+    // Public or not, every mode stays selectable.
+    await expect(host.locator('#mode-picker')).toBeEnabled();
+    await host.check(`#mode-${mode}`);
+  }
   await host.click('#go');
   await expect(host.locator('#leave')).toBeVisible();
 }
@@ -43,10 +50,9 @@ async function startRoom(host: Page, roomName: string, publicRoom: boolean) {
 const inbound = (page: Page) =>
   page.evaluate(async () => Object.values((await (window as any).__nostrCall.inboundAudioBytes()) as Record<string, number>).reduce((a, b) => a + b, 0));
 
-test('public room: listed, joined anonymously from the list without a login prompt, gone when the host ends', async ({ browser }) => {
+test('public anonymous room: listed, joined anonymously from the list without a login prompt, gone when the host ends', async ({ browser }) => {
   const host = await openPage(browser, 'Hana');
-  await startRoom(host, 'Night <b>talk</b>', true);
-  // Public rooms are anonymous until posting.
+  await startRoom(host, 'Night <b>talk</b>', true, 'anonymous');
   await expect.poll(() => host.evaluate(() => (window as any).__nostrCall.selfView().mode)).toBe('anonymous');
   await expect.poll(() => relay.stored(LIVE_KIND).length).toBe(1);
 
@@ -60,6 +66,8 @@ test('public room: listed, joined anonymously from the list without a login prom
   await expect(guest.locator('#live-list b')).toHaveCount(0);
   await expect(item.locator('.live-elapsed')).toHaveText(/Just started|はじまったばかり|min|分/);
   await expect(item.locator('button')).toHaveAttribute('aria-label', /Night <b>talk<\/b>/);
+  await expect(item.locator('.live-mode')).toHaveAttribute('data-mode', 'anonymous');
+  await expect(item.locator('.live-mode')).toHaveText(/Anonymous|匿名/);
 
   await item.locator('button').click();
   // Straight into the room: no join screen, no login.
@@ -105,4 +113,32 @@ test('private rooms never appear; a public room switched to private leaves the l
   await expect(watcher.locator('#live-list li')).toHaveCount(0, { timeout: 15_000 });
   // The room itself goes on.
   await expect(pub.locator('#leave')).toBeVisible();
+});
+
+test('public named room: keeps its mode, listed with its badge; the list leads to the join screen where a guest types a name and joins without login', async ({ browser }) => {
+  const host = await openPage(browser, 'Hana');
+  await startRoom(host, 'Talk with names', true, 'named-everyone');
+  // Not forced to anonymous.
+  await expect.poll(() => host.evaluate(() => (window as any).__nostrCall.selfView().mode)).toBe('named-everyone');
+  await expect.poll(() => relay.stored(LIVE_KIND).map((ev) => JSON.parse(ev.content).mode)).toEqual(['named-everyone']);
+
+  const guest = await openPage(browser, null, './#/live');
+  const item = guest.locator('#live-list li', { hasText: 'Talk with names' });
+  await expect(item).toHaveCount(1, { timeout: 15_000 });
+  await expect(item.locator('.live-mode')).toHaveAttribute('data-mode', 'named-everyone');
+  await expect(item.locator('.live-mode')).toHaveText(/Names: everyone|名前：全員/);
+
+  await item.locator('button').click();
+  // The normal join screen (as for a link): a name field, login only under 詳細設定 and optional.
+  await expect(guest.locator('#go')).toBeVisible();
+  await expect(guest.locator('#leave')).toHaveCount(0);
+  await expect(guest.locator('#mode-info')).toHaveAttribute('data-mode', 'named-everyone', { timeout: 15_000 });
+  await expect(guest.locator('#login-nostr, #login-bunker, #login-bluesky').first()).toBeHidden();
+  await guest.fill('#name', 'Gina');
+  await guest.click('#go');
+  await expect(guest.locator('#leave')).toBeVisible();
+  expect(await guest.evaluate(() => (window as any).__nostrCall.selfView().role)).toBe('listener');
+  await expect.poll(() => guest.evaluate(() => (window as any).__nostrCall.peerViews().map((p: any) => `${p.link}:${p.state}`)), { timeout: 30_000 }).toEqual(['feed:connected']);
+  await expect(host.locator('#audience')).toContainText('Gina', { timeout: 15_000 });
+  await host.click('#leave');
 });

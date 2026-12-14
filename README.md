@@ -41,8 +41,10 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
    never sent, but it can log IP addresses.
    - **Private** (default): only people you send the link to can join.
      **Public**: the room is listed on **Browse live rooms** (`/#/live`)
-     while you are live, and anyone can join from there as a guest, with no
-     login and no name (public rooms are always *Anonymous until posting*).
+     while you are live, with its room mode shown, and anyone can join from
+     there as a guest with no login (in *Anonymous until posting* rooms
+     straight away; in rooms that show names, after typing a name on the
+     join screen). Public rooms keep whichever mode you pick.
      The listing (room name, start time, the link) is a Nostr event on the
      room relays that expires after 15 min unless refreshed (every 10 min);
      leaving removes it, and **Make private** in the ⓘ sheet takes it off the

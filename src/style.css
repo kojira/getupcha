@@ -886,8 +886,6 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; gap:
 .visibility-row legend { font-size: var(--fs-label); font-weight: var(--fw-medium); color: var(--ink-secondary); margin-bottom: var(--sp-2); }
 .visibility-row #visibility-note { margin: 0; }
 .visibility-row .segment { flex-direction: row; gap: var(--sp-2); }
-.mode-picker[disabled] label { opacity: 0.5; }
-#mode-forced-note { margin: var(--sp-2) 0 0; }
 .live-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
 .live-item {
   display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-5) var(--sp-5) var(--sp-5) var(--sp-6);
@@ -896,6 +894,7 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; gap:
 .live-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 .live-name { font-size: var(--fs-body); font-weight: var(--fw-semibold); color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-sub { display: flex; align-items: center; gap: 6px; color: var(--ink-secondary); }
+.live-mode { align-self: flex-start; }
 .live-join { flex: none; min-height: var(--touch); gap: 4px; }
 .live-join .icon { width: 15px; height: 15px; }
 .live-status { text-align: center; margin: var(--sp-8) 0; }
