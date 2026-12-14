@@ -39,6 +39,14 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
    addresses (audio goes directly). The modes are enforced by the app, not by
    cryptography against a malicious host: a host cannot see names that were
    never sent, but it can log IP addresses.
+   - **Private** (default): only people you send the link to can join.
+     **Public**: the room is listed on **Browse live rooms** (`/#/live`)
+     while you are live, and anyone can join from there as a guest, with no
+     login and no name (public rooms are always *Anonymous until posting*).
+     The listing (room name, start time, the link) is a Nostr event on the
+     room relays that expires after 15 min unless refreshed (every 10 min);
+     leaving removes it, and **Make private** in the ⓘ sheet takes it off the
+     list while the room goes on.
 2. Press the **share** icon in the top bar and send the invite link — a
    short one, `https://getupchat.app/#<secret>.<host-key fingerprint>`
    (old, longer links keep working).
@@ -66,6 +74,8 @@ Live audio rooms in the browser (Mirrativ-style): one host, a few speakers,
 
 **Listener**
 
+0. Or, without a link: **Browse live rooms** on the top page lists the
+   public rooms that are live now; **Join** goes straight in as a guest.
 1. Open the link: the page shows the room name, the mode and the host (or
    "ended or not started yet" if the host is not there), read from the room
    relays without sending anything — the relays do see your IP. Type your
@@ -173,7 +183,7 @@ broadcast.
 npm install
 npm run dev        # http://localhost:5173/
 npm test           # unit tests (vitest)
-npm run test:e2e   # broadcast, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), short and old links and the room info before joining, clear view (button, tap vs scroll, unread badge), video broadcast (host video to listeners, full screen vs tiles, camera switch), Lightning tips (mocked LNURL server, fake WebLN, zap receipt on the local relay), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
+npm run test:e2e   # broadcast, public rooms and the live list, room modes, room name, phone layout (390×844), theme, home logo and ended broadcasts, room background (crop, fit, pre-broadcast settings), short and old links and the room info before joining, clear view (button, tap vs scroll, unread badge), video broadcast (host video to listeners, full screen vs tiles, camera switch), Lightning tips (mocked LNURL server, fake WebLN, zap receipt on the local relay), logins (fake NIP-07, stubbed Bluesky); headless Chromium, local relay with NIP-42 AUTH
 npm run test:e2e:pwa  # production build + vite preview: service worker, offline start screen, paste-a-link join, update prompt (none in a room), wake lock, install button, iOS hint
 npm run build      # -> dist/ (+ dist/sw.js, written by scripts/sw-plugin.ts)
 node scripts/render-icons.mjs  # re-render favicon/app icons from src/logo.ts

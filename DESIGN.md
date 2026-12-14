@@ -679,6 +679,70 @@ each choose for themselves.
 - Nothing is stored (ephemeral events; relays do not keep them). Late joiners
   only see new messages; the chat card says so.
 
+## Public rooms and the live list (v16)
+
+Owner decisions: a getupcha-specific event kind (not NIP-53, so other apps do
+not show our rooms as broken broadcasts), host opt-in, off by default
+(private is the default), gone when the broadcast ends.
+
+- **Start step**: 公開 / 非公開 (Public / Private), default **非公開**. Private
+  is exactly the room as before (link only, nothing is listed). Public shows
+  "Anyone can find and join it from the live list".
+- **Public rooms are "Anonymous until posting"** (the mode picker is set to it
+  and disabled while 公開 is chosen). That is the one mode in which a visitor
+  sends no name on join, so anyone from the list can listen without a name or
+  a login; a name goes out only with a chat line or a raised hand, as in any
+  anonymous room.
+- **Listing event**: kind **31333** (parameterized replaceable; not in the
+  registry of kinds; 21333 is our signalling kind), signed by the per-call
+  host key, `src/live.ts`:
+  - tags: `["d", roomTag]`, `["expiration", created_at + 900]` (NIP-40,
+    15 min), `["alt", "GetupCha! public live room listing"]`;
+  - content (JSON): `{"v":1,"status":"live","name":<room name>,"mode":"anonymous","started_at":<unix s>,"url":"https://getupchat.app/#<secret>.<fp>"}`.
+    Publishing the join URL (with the secret) is the point of a public room.
+  - The host publishes it once a room relay is open (the same signed event
+    again to a relay that opens later, which relays dedupe), then a new
+    version **every 10 min** while live. Nothing else: no heartbeat, no
+    ephemeral events.
+  - **End** (leave, the Home logo, a launched link to another room) and
+    **非公開にする** (Info sheet, host, with a confirm): a replacement
+    `{"v":1,"status":"ended"}` (no room data) with a 2 min expiration, plus
+    a NIP-09 kind 5 with `["e", <last live id>]`, `["a", "31333:<pubkey>:<roomTag>"]`,
+    `["k","31333"]` and a 15 min expiration. A tab closed without ending stops
+    refreshing; its listing expires within 15 min. 非公開にする keeps the room
+    going; people who already have the link can still join.
+  - A reload of the host tab lists it again (`sessionStorage` keeps the
+    choice and `started_at`).
+- **The list (配信を見る / Browse live rooms)**: from the top screen and at
+  `/#/live` (a hash route: the service worker's `/` navigation covers it, and
+  room fragments never start with `/`). One `REQ` on the room relays:
+  `{"kinds":[31333],"since":now-900,"limit":50}`, kept open (new listings,
+  refreshes and ended markers arrive on it; no polling). It publishes nothing
+  (NIP-42 AUTH with a throwaway key). A local 30 s clock only redraws the
+  elapsed time and drops expired entries. Newest first (`started_at`):
+  room name, elapsed time, 参加.
+- **Checks** (`parseListing`): kind, signature, `d` = 32 hex, an
+  `expiration` in the future and at most 15 min after `created_at`, not
+  created in the future (120 s skew), content ≤ 1 KB and well-formed,
+  `mode` known, `started_at` sane, the URL a v2 room link whose fingerprint
+  names the signer (only the host can list its room) and whose secret derives
+  the `d` tag (`listingMatchesRoom`). The name goes through `cleanRoomName`
+  (60 code points, one line) and is rendered with `textContent`. The newest
+  version per `pubkey:d` wins; `ended` hides the room. Only the fragment of
+  the URL is used, so a listing cannot send visitors to another site.
+- **Joining from the list**: 参加 goes straight into the room as a listener,
+  as a guest: no join screen and no login prompt (the tap also starts audio
+  on iOS). The saved or default name is only used if the visitor chats or
+  raises a hand.
+- **Relay load**: per public room ≈ 6 listing events/h plus 2 at the end;
+  per list viewer one subscription. Strfry (r/x) and n.kojira.io advertise
+  NIP-09 and NIP-40.
+- **Privacy**: a public room's link, name, start time and host key are on the
+  relays until the listing expires or is deleted (relays may keep copies
+  they were sent; that is the nature of a public listing). The list's
+  viewers' IPs are seen by the relays. Moderation is the host's: make the
+  room private, or end it and start a new one (a new link).
+
 ## Signalling load (estimates, 30 listeners + 3 speakers + host)
 
 Steady state, events published per minute (hello every 10 s each):
@@ -923,6 +987,8 @@ modes, speaker "connecting" feedback.
 - `src/room.ts` – secret, tag/key derivation (v1/v2), links, the host-key
   fingerprint and `HostPin`, encrypt/decrypt.
 - `src/peek.ts` – the join screen's read-only look at the room (`RoomPeek`).
+- `src/live.ts` – public rooms: the kind 31333 listing (build, parse and
+  checks, `LiveAnnouncer` refresh/end, `LiveList`, the list's filter).
 - `src/signal.ts` – message rules: offer role, replay window, dedupe.
 - `src/relays.ts` – tiny multi-relay client (publish all / subscribe all,
   rate-limit backoff, NIP-42 AUTH).
