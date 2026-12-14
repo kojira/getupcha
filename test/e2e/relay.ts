@@ -22,6 +22,8 @@ function matches(f: Filter, ev: any): boolean {
 export interface TestRelay {
   url: string;
   eventCount(): number;
+  /** stored addressable events (e.g. the public room listings), expired ones included */
+  stored(kind: number): any[];
   /** Delivers an event to all matching subscriptions as if a client had published it (kind 0 is also stored). */
   inject(ev: any): void;
   close(): Promise<void>;
@@ -35,6 +37,24 @@ export async function startTestRelay(opts: { requireAuth?: boolean } = {}): Prom
   let count = 0;
   /** profiles (kind 0, replaceable) are stored, latest per author; everything else is only fanned out */
   const profiles = new Map<string, any>();
+  /** addressable events (30000–39999) are stored, latest per kind:pubkey:d, like strfry; NIP-40 expired ones are not served, NIP-09 `a` deletions remove them */
+  const addressable = new Map<string, any>();
+  const tagOf = (ev: any, n: string) => ev.tags.find((t: string[]) => t[0] === n)?.[1];
+  const expired = (ev: any) => {
+    const exp = Number(tagOf(ev, 'expiration'));
+    return Number.isFinite(exp) && exp <= Math.floor(Date.now() / 1000);
+  };
+  function store(ev: any) {
+    if (ev.kind >= 30000 && ev.kind < 40000) {
+      const key = `${ev.kind}:${ev.pubkey}:${tagOf(ev, 'd') ?? ''}`;
+      if (!(addressable.get(key)?.created_at > ev.created_at)) addressable.set(key, ev);
+    } else if (ev.kind === 5) {
+      for (const t of ev.tags) {
+        const cur = t[0] === 'a' ? addressable.get(t[1]) : undefined;
+        if (cur && cur.pubkey === ev.pubkey && cur.created_at <= ev.created_at) addressable.delete(t[1]);
+      }
+    }
+  }
 
   function fanOut(ev: any) {
     for (const [client, s] of subs) {
@@ -73,6 +93,9 @@ export async function startTestRelay(opts: { requireAuth?: boolean } = {}): Prom
         for (const ev of profiles.values()) {
           if (filters.some((f) => matches(f, ev))) ws.send(JSON.stringify(['EVENT', msg[1], ev]));
         }
+        const stored = [...addressable.values()].filter((ev) => !expired(ev) && filters.some((f) => matches(f, ev))).sort((a, b) => b.created_at - a.created_at);
+        const limit = Math.max(0, ...filters.map((f) => (typeof f.limit === 'number' ? f.limit : Infinity)));
+        for (const ev of stored.slice(0, limit)) ws.send(JSON.stringify(['EVENT', msg[1], ev]));
         ws.send(JSON.stringify(['EOSE', msg[1]]));
       } else if (msg[0] === 'CLOSE') {
         subs.get(ws)?.delete(msg[1]);
@@ -82,6 +105,7 @@ export async function startTestRelay(opts: { requireAuth?: boolean } = {}): Prom
         ws.send(JSON.stringify(['OK', ev?.id, ok, ok ? '' : 'invalid: bad signature']));
         if (!ok) return;
         if (ev.kind === 0 && !(profiles.get(ev.pubkey)?.created_at > ev.created_at)) profiles.set(ev.pubkey, ev);
+        store(ev);
         count++;
         fanOut(ev);
       }
@@ -93,6 +117,7 @@ export async function startTestRelay(opts: { requireAuth?: boolean } = {}): Prom
   return {
     url: `ws://127.0.0.1:${port}`,
     eventCount: () => count,
+    stored: (kind) => [...addressable.values()].filter((ev) => ev.kind === kind),
     inject: (ev) => {
       if (ev.kind === 0) profiles.set(ev.pubkey, ev);
       fanOut(ev);

@@ -385,6 +385,8 @@ button.chip:hover { color: var(--ink-primary); }
 .secondary-join { height: var(--touch); padding: 0 var(--gutter); color: var(--ink-secondary); font-size: var(--fs-body); font-weight: var(--fw-medium); gap: 7px; }
 .secondary-join:hover, .secondary-join:focus-visible { color: var(--ink-primary); background-color: var(--bg-card); }
 .secondary-join .icon { width: 15px; height: 15px; }
+/* top: 配信を見る and リンクで参加 side by side */
+.secondary-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-1); }
 .legal-row { margin-top: auto; padding-top: var(--gutter); display: flex; align-items: center; justify-content: center; opacity: 0; animation: fadeOnly 300ms ease 440ms forwards; }
 .legal-domain { font-size: var(--fs-small); line-height: 12px; color: var(--ink-muted); }
 /* PWA extras on the top: a small dismissible pill in the design's chip style */
@@ -878,3 +880,24 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; gap:
 .chat-log li.tip .tip-comment { display: block; font-weight: var(--fw-regular); }
 .chat-log li.tip[data-status='claimed'] .tip-text { opacity: 0.8; }
 .chat-log li.tip .tip-unconfirmed { margin-left: var(--sp-3); vertical-align: middle; }
+
+/* public rooms: the start step's 公開 / 非公開 and the live list (配信を見る) */
+.visibility-row { margin-top: var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-2); }
+.visibility-row legend { font-size: var(--fs-label); font-weight: var(--fw-medium); color: var(--ink-secondary); margin-bottom: var(--sp-2); }
+.visibility-row #visibility-note { margin: 0; }
+.visibility-row .segment { flex-direction: row; gap: var(--sp-2); }
+.mode-picker[disabled] label { opacity: 0.5; }
+#mode-forced-note { margin: var(--sp-2) 0 0; }
+.live-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.live-item {
+  display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-5) var(--sp-5) var(--sp-5) var(--sp-6);
+  background-color: var(--bg-card); border-radius: var(--radius-card); box-shadow: var(--inner-highlight);
+}
+.live-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+.live-name { font-size: var(--fs-body); font-weight: var(--fw-semibold); color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-sub { display: flex; align-items: center; gap: 6px; color: var(--ink-secondary); }
+.live-join { flex: none; min-height: var(--touch); gap: 4px; }
+.live-join .icon { width: 15px; height: 15px; }
+.live-status { text-align: center; margin: var(--sp-8) 0; }
+.live-note { margin: var(--sp-8) 0 0; }
+#room-visibility { margin: 0; }

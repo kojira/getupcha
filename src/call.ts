@@ -417,6 +417,11 @@ export class Call {
     }, CONNECT_CHECK_MS);
   }
 
+  /** Publishes an already-signed event (the public room listing) on the room relays; returns how many took it. */
+  publishEvent(ev: Event): number {
+    return this.left ? 0 : this.pool.publish(ev);
+  }
+
   /** The newest kind 0 of `pubkey` from the room relays only (no other relays, no indexers). */
   async queryMetadata(pubkey: string): Promise<Event | null> {
     const evs = await this.pool.query({ kinds: [0], authors: [pubkey], limit: 1 }, 4000);

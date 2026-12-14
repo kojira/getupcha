@@ -1,6 +1,6 @@
 import '@fontsource-variable/noto-sans-jp/wght.css';
 import './style.css';
-import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { Call, type ChatMessage, type Hand, type PeerView, type SelfView, type TipLine } from './call';
 import { parseConnectTimeouts } from './connect';
 import { t } from './i18n';
@@ -20,6 +20,8 @@ import {
   type RoomMode,
 } from './room';
 import { RoomPeek, type RoomPreview } from './peek';
+import { LiveAnnouncer, LiveList, listingMatchesRoom, liveFilter, parseListing, type LiveRoom } from './live';
+import { RelayPool } from './relays';
 import { MAX_CHAT_LENGTH, type Profile, type Role } from './signal';
 import { BLUESKY_BINDING_COLLECTION, roomTagHash, type IdentityProof } from './identity';
 import {
@@ -582,7 +584,7 @@ function modeInfo(mode: RoomMode, withIpNote: boolean): HTMLElement {
 }
 
 /** Host create screen: the room mode, fixed once the room starts. */
-function modePicker(): { root: HTMLElement; value(): RoomMode } {
+function modePicker(): { root: HTMLFieldSetElement; value(): RoomMode; set(mode: RoomMode): void } {
   const options: [RoomMode, string][] = [
     ['named-host', t.modeNamedHost],
     ['named-everyone', t.modeNamedEveryone],
@@ -596,6 +598,9 @@ function modePicker(): { root: HTMLElement; value(): RoomMode } {
   return {
     root,
     value: () => ((root.querySelector('input[name=mode]:checked') as HTMLInputElement | null)?.value as RoomMode) ?? 'named-host',
+    set: (mode) => {
+      for (const i of root.querySelectorAll<HTMLInputElement>('input[name=mode]')) i.checked = i.value === mode;
+    },
   };
 }
 
@@ -860,6 +865,10 @@ interface HostSession {
   secretKey: Uint8Array;
   mode?: RoomMode;
   roomName?: string;
+  /** listed on the live list (v2 only); a reload of the host tab lists it again */
+  listed?: boolean;
+  /** unix seconds, for the listing */
+  startedAt?: number;
 }
 
 /** Our saved host key for this link, if this tab created the room. */
@@ -872,21 +881,31 @@ function loadHostSession(link: RoomLink): HostSession | null {
     const x = JSON.parse(sessionStorage.getItem(HOST_KEY_PREFIX + link.hostFp) ?? 'null');
     const sk = fromHex(typeof x?.sk === 'string' ? x.sk : '');
     if (!sk || !linkNamesHost(link, getPublicKey(sk))) return null;
-    return { secretKey: sk, mode: isRoomMode(x.mode) ? x.mode : 'anonymous', roomName: cleanRoomName(x.name) ?? '' };
+    return {
+      secretKey: sk,
+      mode: isRoomMode(x.mode) ? x.mode : 'anonymous',
+      roomName: cleanRoomName(x.name) ?? '',
+      listed: x.pub === true,
+      startedAt: Number.isInteger(x.started) ? x.started : undefined,
+    };
   } catch {
     return null;
   }
 }
 
-function saveHostSession(link: RoomLink, sk: Uint8Array, mode: RoomMode, roomName: string) {
+function saveHostSession(link: RoomLink, sk: Uint8Array, mode: RoomMode, roomName: string, listed = false, startedAt?: number) {
   if (link.v === 1) sessionStorage.setItem(HOST_KEY_PREFIX + link.hostPubkey, toHex(sk));
-  else sessionStorage.setItem(HOST_KEY_PREFIX + link.hostFp, JSON.stringify({ sk: toHex(sk), mode, name: roomName }));
+  else sessionStorage.setItem(HOST_KEY_PREFIX + link.hostFp, JSON.stringify({ sk: toHex(sk), mode, name: roomName, pub: listed, started: startedAt }));
 }
 
 /** The join screen's read-only look at the room; closed when the screen goes (or handed to the room as its result). */
 let activePeek: RoomPeek | null = null;
+/** Closes the live list's subscription and its clock; set while the list is shown. */
+let stopLiveList: (() => void) | null = null;
 let peekEndedTimer: ReturnType<typeof setTimeout> | null = null;
 function stopPeek() {
+  stopLiveList?.();
+  stopLiveList = null;
   activePeek?.close();
   activePeek = null;
   if (peekEndedTimer) clearTimeout(peekEndedTimer);
@@ -1112,10 +1131,129 @@ function showTop(error?: string) {
   start.onclick = () => showCreate();
   const join = el('button', { className: 'secondary-join', id: 'join-link-button', type: 'button' }, icon('link'), el('span', { textContent: t.joinByLink }));
   join.onclick = () => paste.open();
+  const browse = el('button', { className: 'secondary-join', id: 'browse-live-button', type: 'button' }, icon('radio'), el('span', { textContent: t.browseLive }));
+  browse.onclick = openLiveList;
   const hint = iosInstallHint();
   const errorBox = error ? el('div', { className: 'notice error', role: 'alert', textContent: error }) : null;
-  col.append(...(hint ? [hint] : []), ...(errorBox ? [errorBox] : []), hero, samplePreview(), caps, el('div', { className: 'cta-stack' }, start, join), domainFooter());
+  col.append(...(hint ? [hint] : []), ...(errorBox ? [errorBox] : []), hero, samplePreview(), caps, el('div', { className: 'cta-stack' }, start, el('div', { className: 'secondary-row' }, browse, join)), domainFooter());
   app.append(bar, col, paste.root, settings.root);
+}
+
+/** The live list's own address: a hash route, so the service worker's `/` navigation (#14) covers it offline too. Room fragments never start with '/'. */
+const LIVE_ROUTE = '#/live';
+
+function openLiveList() {
+  history.pushState(null, '', location.pathname + location.search + LIVE_ROUTE);
+  route();
+}
+
+/**
+ * 配信を見る: public rooms that are live now, newest first. One subscription
+ * (`liveFilter`: the listing kind, since now − 15 min, a limit) on the room
+ * relays; new listings, refreshes and "ended" replacements arrive on it — no
+ * polling. A local clock only updates the elapsed time and drops expired
+ * entries. No login; nothing is published (AUTH uses a throwaway key).
+ */
+/**
+ * 参加 on the live list: straight into the room as a guest, no join screen and
+ * no login prompt (the tap also starts audio playback on iOS). Public rooms are
+ * anonymous until posting, so no name goes out; the typed or default name is
+ * used only if the visitor chats or raises a hand.
+ */
+async function joinFromList(room: LiveRoom, button: HTMLButtonElement) {
+  button.disabled = true;
+  history.pushState(null, '', location.pathname + location.search + room.fragment);
+  const name = localStorage.getItem(NAME_KEY)?.trim() || t.namePlaceholder.replace(/^.*[:：]\s*/, '');
+  try {
+    await startCall(room.link, name, 'anonymous', '', null, null);
+  } catch (e) {
+    console.error(e);
+    route();
+  }
+}
+
+function showLive() {
+  stopPeek();
+  app.replaceChildren();
+  app.className = 'page-view live-view';
+  setRoomTitle(null, undefined);
+  const settings = settingsSheet([el('p', { className: 'body-small muted', textContent: t.liveNote })]);
+  const { bar, col } = pageShell(settings);
+  const list = el('ul', { className: 'live-list', id: 'live-list' });
+  const status = el('p', { className: 'body-medium muted live-status', id: 'live-status', textContent: t.liveLoading });
+  status.setAttribute('role', 'status');
+  const rooms = new LiveList();
+  let loading = true;
+
+  function render() {
+    const now = Math.floor(Date.now() / 1000);
+    const live = rooms.rooms(now);
+    list.replaceChildren(
+      ...live.map((r) => {
+        const name = r.roomName || t.liveUntitled;
+        const title = el('span', { className: 'live-name', textContent: name });
+        title.title = name;
+        const dot = el('span', { className: 'mini-live-dot' });
+        dot.setAttribute('aria-hidden', 'true');
+        const elapsed = el('span', { className: 'live-elapsed body-small', textContent: t.liveElapsed(Math.max(0, Math.floor((now - r.startedAt) / 60))) });
+        const join = el('button', { className: 'btn filled small live-join', type: 'button' }, el('span', { textContent: t.liveJoin }), icon('arrow_forward'));
+        join.setAttribute('aria-label', t.liveJoinLabel(name));
+        join.onclick = () => void joinFromList(r, join);
+        const li = el('li', { className: 'live-item' }, el('div', { className: 'live-meta' }, title, el('span', { className: 'live-sub' }, dot, elapsed)), join);
+        li.dataset.room = r.roomTag;
+        return li;
+      }),
+    );
+    status.hidden = live.length > 0;
+    status.textContent = loading ? t.liveLoading : t.liveEmpty;
+  }
+
+  const authKey = generateSecretKey();
+  const pool = new RelayPool(
+    loadRelays(),
+    liveFilter(),
+    (ev) => {
+      const room = parseListing(ev);
+      if (!room) return;
+      if (room.status === 'ended') {
+        if (rooms.apply(room)) render();
+        return;
+      }
+      void listingMatchesRoom(room).then((ok) => {
+        if (ok && rooms.apply(room as LiveRoom) && list.isConnected) render();
+      });
+    },
+    () => {},
+    (tmpl) => finalizeEvent(tmpl, authKey),
+  );
+  const loadingTimer = setTimeout(() => {
+    loading = false;
+    render();
+  }, 3000);
+  const clock = setInterval(render, 30_000);
+  stopLiveList = () => {
+    clearTimeout(loadingTimer);
+    clearInterval(clock);
+    pool.close();
+  };
+  (window as any).__liveList = rooms; // for the E2E test
+  render();
+  const eyebrowDot = el('span', { className: 'live-pulse' });
+  eyebrowDot.setAttribute('aria-hidden', 'true');
+  col.append(
+    el(
+      'section',
+      { className: 'screen-head' },
+      el('div', { className: 'eyebrow' }, eyebrowDot, el('span', { textContent: t.live })),
+      el('h1', { className: 'hero-title', id: 'screen-title', textContent: t.liveTitle }),
+      el('p', { className: 'hero-sub', textContent: t.liveSub }),
+    ),
+    list,
+    status,
+    el('p', { className: 'body-small muted live-note', id: 'live-note', textContent: t.liveNote }),
+    domainFooter(),
+  );
+  app.append(bar, col, settings.root);
 }
 
 /** The start step's tips option: on, with a typed Lightning address (checked when the room starts). */
@@ -1138,6 +1276,22 @@ function showCreate(error?: string) {
   const name = nameField();
   const roomNameInput = el('input', { id: 'room-name', placeholder: t.roomNamePlaceholder, maxLength: MAX_ROOM_NAME_LENGTH, autocomplete: 'off' });
   const picker = modePicker();
+  // 公開 / 非公開: private (link only) by default; public lists the room and makes it anonymous until posting.
+  let listed = false;
+  const visibilityNote = el('p', { className: 'body-small muted', id: 'visibility-note', textContent: t.visibilityPrivateNote });
+  const forcedNote = el('p', { className: 'body-small muted', id: 'mode-forced-note', textContent: t.publicForcesAnonymous, hidden: true });
+  picker.root.append(forcedNote);
+  let modeBeforePublic: RoomMode = 'named-host';
+  const visibility = segmented('visibility', t.visibility, ['private', 'public'] as const, (v) => (v === 'public' ? ['public', t.visibilityPublic] : ['lock', t.visibilityPrivate]), (v) => {
+    if (listed === (v === 'public')) return;
+    listed = v === 'public';
+    visibilityNote.textContent = listed ? t.visibilityPublicNote : t.visibilityPrivateNote;
+    if (listed) modeBeforePublic = picker.value();
+    picker.set(listed ? 'anonymous' : modeBeforePublic);
+    picker.root.disabled = listed;
+    forcedNote.hidden = !listed;
+  });
+  visibility.set('private');
   const identity = identityPanel(() => {});
   const go = el('button', { className: 'start-pill', id: 'go', type: 'button' }, el('span', { textContent: t.startBroadcast }), icon('arrow_forward'));
   const errorBox = el('div', { className: 'notice error', role: 'alert', hidden: !error, textContent: error ?? '' });
@@ -1216,7 +1370,7 @@ function showCreate(error?: string) {
     }
     go.disabled = true;
     try {
-      await startCall(null, n, picker.value(), cleanRoomName(roomNameInput.value) ?? '', identity.useAccount(), null, { tips, camera: cameraOn.checked });
+      await startCall(null, n, listed ? 'anonymous' : picker.value(), cleanRoomName(roomNameInput.value) ?? '', identity.useAccount(), null, { tips, camera: cameraOn.checked, listed });
     } catch (e) {
       console.error(e);
       errorBox.textContent = t.micError;
@@ -1240,6 +1394,7 @@ function showCreate(error?: string) {
         roomNameInput,
         el('label', { htmlFor: 'name', textContent: t.yourName }),
         name,
+        el('div', { className: 'visibility-row' }, visibility.root, visibilityNote),
       ),
       errorBox,
       go,
@@ -1411,7 +1566,7 @@ async function startCall(
   newRoomName: string,
   login: StoredLogin | null,
   preview: RoomPreview | null = null,
-  hostStart: HostStart = { tips: null, camera: false },
+  hostStart: HostStart = { tips: null, camera: false, listed: false },
 ) {
   // The join screen's look at the room ends here; what it learned goes to the room.
   stopPeek();
@@ -1424,6 +1579,8 @@ async function startCall(
   let mode: RoomMode;
   let roomName: string;
   let hostPubkey: string | undefined;
+  let listed = false;
+  let startedAt = Math.floor(Date.now() / 1000);
   if (!link) {
     // A new room gets a short (v2) link: the secret and the host-key fingerprint only.
     secretKey = generateSecretKey();
@@ -1432,6 +1589,7 @@ async function startCall(
     role = 'host';
     mode = newMode;
     roomName = newRoomName;
+    listed = hostStart.listed;
   } else {
     const saved = loadHostSession(link);
     if (saved) {
@@ -1440,6 +1598,8 @@ async function startCall(
       role = 'host';
       mode = saved.mode ?? 'named-host';
       roomName = saved.roomName ?? '';
+      listed = link.v === 2 && saved.listed === true;
+      startedAt = saved.startedAt ?? startedAt;
     } else {
       // Everyone but the host joins as a listener (v1 links too).
       secretKey = generateSecretKey();
@@ -1454,11 +1614,11 @@ async function startCall(
   const localStream = role === 'host' ? silentStream(audioCtx) : null;
   if (role === 'host') {
     history.replaceState(null, '', '#' + formatRoomFragment(link));
-    saveHostSession(link, secretKey, mode, roomName);
+    saveHostSession(link, secretKey, mode, roomName, listed, startedAt);
   }
 
   const keys = await deriveRoomKeys(link.secret);
-  showCall({ link, hostPubkey, mode, roomName, name, role, secretKey, keys, localStream, audioCtx, login, hostStart: role === 'host' ? hostStart : null });
+  showCall({ link, hostPubkey, mode, roomName, name, role, secretKey, keys, localStream, audioCtx, login, hostStart: role === 'host' ? hostStart : null, listing: role === 'host' && listed ? { startedAt } : null });
 }
 
 function getMic(): Promise<MediaStream> {
@@ -1491,12 +1651,16 @@ interface CallSetup {
   login: StoredLogin | null;
   /** host, from the start step: tips and the camera to turn on once the room is up */
   hostStart: HostStart | null;
+  /** host of a public room: listed on the live list while live */
+  listing: { startedAt: number } | null;
 }
 
 /** The start step's 詳細設定 that act once the room is up (the host only). */
 interface HostStart {
   tips: StartTips | null;
   camera: boolean;
+  /** 公開: list the room on the live list */
+  listed: boolean;
 }
 
 interface TileParts {
@@ -1724,12 +1888,32 @@ function showCall(s: CallSetup) {
   const hostBackground: HostBackground = isHost ? startBackground : noHostBackground();
   startBackground = noHostBackground();
 
+  // Public room (host): listed while live; 非公開にする takes it off the list (ended + deletion) and keeps the room going.
+  let announcer: LiveAnnouncer | null = null;
+  const visibilityLine = el('p', { className: 'body-small', id: 'room-visibility', hidden: !isHost });
+  const makePrivate = el('button', { className: 'btn tonal', id: 'make-private', type: 'button', hidden: true }, icon('lock'), t.makePrivate);
+  const renderVisibility = () => {
+    const listed = announcer !== null;
+    visibilityLine.textContent = listed ? t.roomPublic : t.roomPrivate;
+    visibilityLine.dataset.visibility = listed ? 'public' : 'private';
+    makePrivate.hidden = !listed;
+  };
+  makePrivate.onclick = async () => {
+    if (!announcer || !(await confirmDialog(t.makePrivateTitle, t.makePrivateBody, t.makePrivate))) return;
+    announcer.end();
+    announcer = null;
+    saveHostSession(s.link, s.secretKey, s.mode, roomName, false);
+    renderVisibility();
+  };
+
   // Info sheet: everything long lives here.
   const infoSheet = makeSheet(
     'info-sheet',
     t.info,
     el('p', { className: 'body-medium', textContent: t.shareHint, hidden: !isHost }),
     copyText,
+    visibilityLine,
+    makePrivate,
     modeBox,
     identityLine,
     audienceLine,
@@ -1998,6 +2182,8 @@ function showCall(s: CallSetup) {
   let camTrack: MediaStreamTrack | null = null;
 
   const timeouts = parseConnectTimeouts(localStorage.getItem(TIMEOUTS_KEY));
+  /** room relays open now (the listing is sent again when this grows) */
+  let relaysOpen = 0;
   /**
    * Not the host: show "ended or not started yet" after `hostGoneMs` without
    * the host since joining (or since Keep waiting), and at once when a host we
@@ -2050,6 +2236,13 @@ function showCall(s: CallSetup) {
     {
       onPeersChanged: render,
       onRelayStatus: (list: { url: string; status: RelayStatus }[]) => {
+        // The listing goes out once a relay is open, and again to each relay that opens later (same signed event).
+        const open = list.filter((r) => r.status === 'open').length;
+        if (open > relaysOpen && announcer) {
+          if (announcer.live) announcer.resend();
+          else announcer.start();
+        }
+        relaysOpen = open;
         relayLine.textContent = t.relayStatus(list.filter((r) => r.status === 'open').length, list.length);
         relayLine.title = list.map((r) => `${r.url}: ${r.status}`).join('\n');
       },
@@ -2072,6 +2265,15 @@ function showCall(s: CallSetup) {
     },
   );
   (window as any).__nostrCall = call; // for the E2E test and debugging
+  if (s.listing && s.link.v === 2) {
+    announcer = new LiveAnnouncer(
+      { roomTag: s.keys.tag, roomName, mode: s.mode, startedAt: s.listing.startedAt, url: location.origin + '/#' + formatRoomFragment(s.link) },
+      s.secretKey,
+      (ev) => void call.publishEvent(ev),
+    );
+    if (relaysOpen > 0) announcer.start();
+  }
+  renderVisibility();
   if (hostBackground.image) call.setBackground(hostBackground.image);
 
   // Linked account: build this room's proof. Nostr signs at once (nothing is
@@ -2906,6 +3108,9 @@ function showCall(s: CallSetup) {
   /** Leaves the room (the normal leave) and forgets it; the caller shows the next screen. */
   function exitRoom() {
     if (hostGoneTimer) clearTimeout(hostGoneTimer);
+    // Ending the broadcast takes it off the live list at once (a closed tab just lets the listing expire).
+    announcer?.end();
+    announcer = null;
     for (const sheet of [...openSheets]) sheet.close();
     doLeave();
     removeEventListener('pagehide', doLeave);
@@ -2956,6 +3161,7 @@ function showCall(s: CallSetup) {
 function route() {
   const hash = location.hash;
   if (!hash || hash === '#') return showTop();
+  if (hash === LIVE_ROUTE) return showLive();
   const link = parseRoomFragment(hash);
   if (!link) return showTop(t.badLink);
   showJoin(link);
@@ -2976,6 +3182,10 @@ if (isOAuthCallback()) {
 
 registerServiceWorker(() => updateSnackbar.show(t.updateAvailable, t.updateReload, applyUpdate));
 onLaunchUrl((url) => {
+  if (url.endsWith(LIVE_ROUTE) && !roomLaunchHandler) {
+    if (location.hash !== LIVE_ROUTE) openLiveList();
+    return;
+  }
   const fragment = roomFragmentFromText(url);
   if (!fragment) return;
   if (roomLaunchHandler) return roomLaunchHandler(fragment);
