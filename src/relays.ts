@@ -71,7 +71,8 @@ export class RelayConn {
 
   constructor(
     readonly url: string,
-    private filter: Filter,
+    /** one subscription; several filters go in the same REQ */
+    private filter: Filter | Filter[],
     private onEvent: (ev: Event, url: string) => void,
     private onStatus: () => void,
     private signer: EventSigner | null = null,
@@ -119,7 +120,7 @@ export class RelayConn {
   }
 
   private sendReq() {
-    this.raw(['REQ', SUB_ID, this.filter]);
+    this.raw(['REQ', SUB_ID, ...(Array.isArray(this.filter) ? this.filter : [this.filter])]);
   }
 
   private onMessage(rawData: unknown) {
@@ -259,7 +260,7 @@ export class RelayPool {
 
   constructor(
     urls: string[],
-    filter: Filter,
+    filter: Filter | Filter[],
     onEvent: (ev: Event, url: string) => void,
     private onStatus: (statuses: { url: string; status: RelayStatus }[]) => void = () => {},
     signer: EventSigner | null = null,
