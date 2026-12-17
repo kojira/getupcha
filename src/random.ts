@@ -1,8 +1,10 @@
-// ランダム: the waiting room's matching. Waiters announce themselves on the room
-// relays (one presence event each), see the same list, and agree on groups
-// from a shared hash order; the first of each group hosts a new random room
-// after a small invite/accept/go handshake. Random rooms list themselves (host
-// only) with their member count, so later waiters fill them first.
+// ランダム: the waiting rooms' matching. Waiters announce themselves on the room
+// relays (one presence event each, with the kind they chose), see the same
+// list, and agree on groups from a shared hash order; the first of each group
+// opens a new peer room after a small invite/accept/go handshake. A peer room
+// has no host: its hidden coordinator (the lowest call pubkey among the
+// members, see `peerCoordinator`) lists it with its member count, so later
+// waiters of the same kind fill it first. 1on1 rooms are never listed.
 import { finalizeEvent, verifyEvent } from 'nostr-tools/pure';
 import type { Event, EventTemplate } from 'nostr-tools/core';
 import type { Filter } from 'nostr-tools/filter';
@@ -16,7 +18,7 @@ import { formatRoomFragment, hostFingerprint, parseRoomFragment, roomFragmentFro
  * public listing's 31333. Getupcha-only, not in the registry of kinds.
  */
 export const WAITER_KIND = 31334;
-/** A random room's listing (host only; d = room tag). /#/live never reads this kind. */
+/** A peer room's listing (by its coordinator; d = room tag). /#/live never reads this kind. */
 export const RANDOM_ROOM_KIND = 31335;
 /** The match handshake (invite / accept / go / cancel): ephemeral, NIP-44 sealed to the one recipient (`p`). */
 export const MATCH_KIND = 21334;
@@ -42,11 +44,19 @@ const MAX_SKEW_S = 60;
 const MATCH_MAX_AGE_S = 30;
 const MAX_CONTENT_LENGTH = 1024;
 
-/** 音声あり (voice, as a normal room) or 音声なし (text chat only). */
-export type RandomType = 'voice' | 'text';
-export const isRandomType = (x: unknown): x is RandomType => x === 'voice' || x === 'text';
-/** People per random room: a voice room is a small mesh; a text room carries no media. */
-export const ROOM_CAP: Record<RandomType, number> = { voice: 6, text: 10 };
+/** Content version of the waiter presence and the room listing (v1 = the old host-centred random rooms, ignored). */
+const V = 2;
+
+/** The waiting rooms: voice or text, a group or 1on1. Waiters match only the same kind. */
+export type RandomType = 'voice' | 'text' | 'voice1' | 'text1';
+export const RANDOM_TYPES: readonly RandomType[] = ['voice', 'text', 'voice1', 'text1'];
+export const isRandomType = (x: unknown): x is RandomType => typeof x === 'string' && (RANDOM_TYPES as readonly string[]).includes(x);
+/** People per peer room: a voice room is a full WebRTC mesh; a text room carries no media. */
+export const ROOM_CAP: Record<RandomType, number> = { voice: 6, text: 10, voice1: 2, text1: 2 };
+/** Voice rooms (mesh audio); the others are chat only. */
+export const hasVoice = (type: RandomType) => type === 'voice' || type === 'voice1';
+/** 1on1 rooms are full at 2 and never refilled, so they are never listed. */
+export const isListedType = (type: RandomType) => ROOM_CAP[type] > 2;
 
 /** Groups are reshuffled every bucket (the same for everyone with a roughly right clock). */
 export const BUCKET_S = 30;
@@ -106,7 +116,7 @@ export function waiterTemplate(type: RandomType, waiting: boolean, createdAt = n
       ['expiration', String(createdAt + (waiting ? WAITER_TTL_S : GONE_TTL_S))],
       ['alt', 'GetupCha! random match waiting'],
     ],
-    content: JSON.stringify(waiting ? { v: 1, status: 'waiting', type } : { v: 1, status: 'gone', ...(room ? { room } : {}) }),
+    content: JSON.stringify(waiting ? { v: V, status: 'waiting', type } : { v: V, status: 'gone', ...(room ? { room } : {}) }),
   };
 }
 
@@ -116,7 +126,7 @@ export function parseWaiter(ev: Event, now = nowSec(), verify: (ev: Event) => bo
   if (exp === null) return null;
   if (tagValue(ev, 'd') !== WAITER_D || ev.created_at < now - WAITER_WINDOW_S) return null;
   const c = parseJson(ev.content);
-  if (!c || c.v !== 1) return null;
+  if (!c || c.v !== V) return null;
   let type: RandomType = 'voice';
   if (c.status === 'waiting') {
     if (!isRandomType(c.type)) return null;
@@ -127,12 +137,12 @@ export function parseWaiter(ev: Event, now = nowSec(), verify: (ev: Event) => bo
   return { pubkey: ev.pubkey, type, waiting: c.status === 'waiting', createdAt: ev.created_at, expiresAt: exp, id: ev.id, ...(room ? { room } : {}) };
 }
 
-// --- random room listing -----------------------------------------------------
+// --- peer room listing -------------------------------------------------------
 
 export interface RandomRoomInfo {
   roomTag: string;
   type: RandomType;
-  /** people in the room, the host included */
+  /** people in the room */
   count: number;
   /** the join URL with the secret fragment */
   url: string;
@@ -162,14 +172,15 @@ export function randomRoomTemplate(info: RandomRoomInfo, open: boolean, createdA
       ['expiration', String(createdAt + (open ? ROOM_TTL_S : GONE_TTL_S))],
       ['alt', 'GetupCha! random room'],
     ],
-    content: JSON.stringify(open ? { v: 1, status: 'open', type: info.type, n: info.count, cap: ROOM_CAP[info.type], url: info.url } : { v: 1, status: 'ended' }),
+    content: JSON.stringify(open ? { v: V, status: 'open', type: info.type, n: info.count, cap: ROOM_CAP[info.type], url: info.url } : { v: V, status: 'ended' }),
   };
 }
 
 /**
- * A checked random-room listing: the link's fingerprint must name the signer
- * (only the host lists its room). The caller also checks that the d tag is the
- * tag the link's secret derives (`deriveRoomKeys`).
+ * A checked peer-room listing. Any member may list the room (the coordinator
+ * changes as people come and go), so the signer is not tied to the link; the
+ * caller checks that the d tag is the tag the link's secret derives
+ * (`deriveRoomKeys`), i.e. the signer knows the room. 1on1 kinds are refused.
  */
 export function parseRandomRoom(ev: Event, now = nowSec(), verify: (ev: Event) => boolean = verifyEvent): RandomRoom | null {
   const exp = checkAddressable(ev, RANDOM_ROOM_KIND, ROOM_TTL_S, now);
@@ -177,19 +188,19 @@ export function parseRandomRoom(ev: Event, now = nowSec(), verify: (ev: Event) =
   const roomTag = tagValue(ev, 'd');
   if (!roomTag || !/^[0-9a-f]{32}$/.test(roomTag)) return null;
   const c = parseJson(ev.content);
-  if (!c || c.v !== 1) return null;
+  if (!c || c.v !== V) return null;
   const base = { pubkey: ev.pubkey, roomTag, createdAt: ev.created_at, expiresAt: exp, id: ev.id };
   if (c.status === 'ended') {
     if (!verify(ev)) return null;
     return { ...base, open: false, type: 'voice', count: 0, cap: 0, fragment: '', link: null };
   }
   const type: unknown = c.type;
-  if (c.status !== 'open' || !isRandomType(type)) return null;
+  if (c.status !== 'open' || !isRandomType(type) || !isListedType(type)) return null;
   if (!Number.isInteger(c.n) || c.n < 0 || c.n > 1000 || typeof c.url !== 'string' || c.url.length > 300) return null;
   const fragment = roomFragmentFromText(c.url);
   const link = fragment ? parseRoomFragment(fragment) : null;
   if (!link || link.v !== 2) return null;
-  if (!verify(ev) || link.hostFp !== hostFingerprint(ev.pubkey)) return null;
+  if (!verify(ev)) return null;
   return { ...base, open: true, type, count: c.n, cap: ROOM_CAP[type], fragment: '#' + formatRoomFragment(link), link };
 }
 
@@ -208,14 +219,67 @@ export function deletionTemplate(kind: number, pubkey: string, d: string, lastId
   };
 }
 
-/** The waiting room's one subscription: recent waiters, random rooms, public rooms and handshake messages to us. */
-export function matchFilters(me: string, liveFilter: Filter, now = nowSec()): Filter[] {
-  return [
-    { kinds: [WAITER_KIND], '#d': [WAITER_D], since: now - WAITER_WINDOW_S, limit: WAITER_LIMIT },
-    { kinds: [RANDOM_ROOM_KIND], since: now - ROOM_TTL_S, limit: ROOM_LIMIT },
-    liveFilter,
-    { kinds: [MATCH_KIND], '#p': [me], since: now - 10 },
-  ];
+/** Recent waiter presences (the chooser counts them, the waiting room matches them). */
+export function waiterFilter(now = nowSec()): Filter {
+  return { kinds: [WAITER_KIND], '#d': [WAITER_D], since: now - WAITER_WINDOW_S, limit: WAITER_LIMIT };
+}
+
+/** The waiting room's one subscription: recent waiters, peer-room listings and handshake messages to us. */
+export function matchFilters(me: string, now = nowSec()): Filter[] {
+  return [waiterFilter(now), { kinds: [RANDOM_ROOM_KIND], since: now - ROOM_TTL_S, limit: ROOM_LIMIT }, { kinds: [MATCH_KIND], '#p': [me], since: now - 10 }];
+}
+
+/** Whether `next` replaces `cur` as the version of one address (newer created_at, then the lower id). */
+export function isNewer(cur: { createdAt: number; id: string } | undefined, next: { createdAt: number; id: string }): boolean {
+  return !cur || next.createdAt > cur.createdAt || (next.createdAt === cur.createdAt && next.id < cur.id);
+}
+
+/** How many wait for each kind now (latest presence per pubkey). */
+export function waitingCounts(waiters: Iterable<Waiter>, now = nowSec()): Record<RandomType, number> {
+  const out: Record<RandomType, number> = { voice: 0, text: 0, voice1: 0, text1: 0 };
+  for (const w of waiters) if (w.waiting && w.expiresAt > now) out[w.type]++;
+  return out;
+}
+
+/** The others waiting for `type` (never another kind), minus those we skip (`skip`: pubkey → the presence version they had when skipped). */
+export function sameKindWaiters(me: string, type: RandomType, waiters: Iterable<Waiter>, now = nowSec(), skip: Map<string, number> = new Map()): string[] {
+  const out: string[] = [];
+  for (const w of waiters) {
+    if (w.pubkey === me || !w.waiting || w.type !== type || w.expiresAt <= now) continue;
+    const missedAt = skip.get(w.pubkey);
+    if (missedAt !== undefined && w.createdAt <= missedAt) continue;
+    out.push(w.pubkey);
+  }
+  return out;
+}
+
+/**
+ * Peer rooms of `type` with space (never for 1on1). A room may have listings
+ * from several coordinators (handover); the newest open one counts. Space =
+ * cap − members − waiters who went into it after that listing.
+ */
+export function openRoomsFor(type: RandomType, listings: Iterable<RandomRoom>, waiters: Iterable<Waiter>, exclude: string | null, now = nowSec()): OpenRoom[] {
+  if (!isListedType(type)) return [];
+  const newest = new Map<string, RandomRoom>();
+  for (const r of listings) {
+    if (!r.open || r.type !== type || r.expiresAt <= now || r.roomTag === exclude) continue;
+    if (isNewer(newest.get(r.roomTag), r)) newest.set(r.roomTag, r);
+  }
+  const gone = [...waiters].filter((w) => !w.waiting && w.room);
+  const out: OpenRoom[] = [];
+  for (const r of newest.values()) {
+    const pending = gone.filter((w) => w.room === r.roomTag && w.createdAt > r.createdAt).length;
+    const space = ROOM_CAP[type] - r.count - pending;
+    if (space > 0) out.push({ roomTag: r.roomTag, fragment: r.fragment, space });
+  }
+  return out;
+}
+
+/** A peer room's hidden coordinator: the lowest call pubkey among the members (the same for everyone who sees the same members). */
+export function peerCoordinator(members: Iterable<string>): string | null {
+  let low: string | null = null;
+  for (const m of members) if (low === null || m < low) low = m;
+  return low;
 }
 
 // --- handshake messages --------------------------------------------------------
@@ -284,7 +348,7 @@ export function groupWaiters(ordered: string[], cap: number): string[][] {
   return out;
 }
 
-/** A room a waiter may go to: a random room with space, or a live public room (`space` = Infinity). */
+/** A peer room with space that a waiter may go to. */
 export interface OpenRoom {
   roomTag: string;
   fragment: string;
@@ -295,16 +359,15 @@ export interface OpenRoom {
 export type Plan = { kind: 'join'; fragment: string; roomTag: string } | { kind: 'host'; invite: string[] } | { kind: 'wait'; host?: string };
 
 /**
- * What `me` does, from its view of the same-type waiters and the rooms with
- * people in them. Rooms with space are filled first, in rank order (so 100
- * waiters do not all pile into one room); a capped room's spaces go to the
- * first waiters by rank, and the rest may go to an uncapped (public) room at
- * random. Whoever is left is grouped; the first of a group of two or more hosts.
+ * What `me` does, from its view of the same-kind waiters and the rooms with
+ * space. Rooms with space are filled first, in rank order (so 100 waiters do
+ * not all pile into one room): a room's spaces go to the first waiters by
+ * rank. Whoever is left is grouped; the first of a group of two or more opens
+ * the room ("host" here means only that: the room itself has no host).
  */
-export function planFor(me: string, waiters: string[], rooms: OpenRoom[], cap: number, bucket: number, random: () => number = Math.random): Plan {
+export function planFor(me: string, waiters: string[], rooms: OpenRoom[], cap: number, bucket: number): Plan {
   const order = rankOrder([...waiters, me], bucket);
-  const capped = rooms.filter((r) => Number.isFinite(r.space) && r.space > 0).sort((a, b) => (a.roomTag < b.roomTag ? -1 : 1));
-  const uncapped = rooms.filter((r) => !Number.isFinite(r.space));
+  const capped = rooms.filter((r) => r.space > 0).sort((a, b) => (a.roomTag < b.roomTag ? -1 : 1));
   let slot = 0;
   for (const r of capped) slot += r.space;
   const idx = order.indexOf(me);
@@ -314,10 +377,6 @@ export function planFor(me: string, waiters: string[], rooms: OpenRoom[], cap: n
       if (i < r.space) return { kind: 'join', fragment: r.fragment, roomTag: r.roomTag };
       i -= r.space;
     }
-  }
-  if (uncapped.length) {
-    const r = uncapped[Math.floor(random() * uncapped.length) % uncapped.length];
-    return { kind: 'join', fragment: r.fragment, roomTag: r.roomTag };
   }
   const rest = order.slice(slot);
   for (const g of groupWaiters(rest, cap)) {
@@ -439,7 +498,7 @@ export class MatchCore {
     return this.nonce;
   }
 
-  /** Leaves the handshake (type switch or cancel): an inviting host tells its invitees. */
+  /** Leaves the handshake (cancel): an inviting opener tells its invitees. */
   reset() {
     if (this.state === 'inviting') for (const p of this.invited) this.send(p, { type: 'cancel', nonce: this.nonce });
     this.release();
@@ -454,12 +513,13 @@ export class MatchCore {
   }
 }
 
-// --- the host's random-room listing ---------------------------------------------------
+// --- the coordinator's peer-room listing ------------------------------------------------
 
 /**
- * Publishes a random room's listing while it is open: at start, every
+ * Publishes a peer room's listing while we coordinate it: at start, every
  * ROOM_REFRESH_MS, and when the count changes (at most every ROOM_MIN_GAP_MS);
- * on end an "ended" replacement and a NIP-09 deletion.
+ * on end (we left, or someone else coordinates now) an "ended" replacement of
+ * our address and a NIP-09 deletion.
  */
 export class RandomRoomAnnouncer {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -557,19 +617,12 @@ export class WaiterPresence {
     if (this.current && !this.ended) this.publish(this.current);
   }
 
-  /** A new type: a new version at once (the user chose it). */
-  setType(type: RandomType) {
-    if (type === this.type || this.ended) return;
-    this.type = type;
-    if (this.timer) this.announce();
-  }
-
   private announce() {
     this.current = finalizeEvent(waiterTemplate(this.type, true, this.stamp()), this.sk);
     this.publish(this.current);
   }
 
-  /** Leaves: `room` = the random room we went to (others count our place there). */
+  /** Leaves: `room` = the peer room we went to (others count our place there). */
   end(room?: string) {
     if (this.ended) return;
     this.ended = true;
