@@ -179,6 +179,16 @@ are in a room the screen stays on. A new version is offered as "Update
 available" and only after you leave the room. It never reloads during a
 broadcast.
 
+**Random** (ランダム, `/#/random`): a waiting room, no login (guests are
+named ななしさん / Anonymous). Pick **Voice** (up to 6 people) or **No voice**
+(chat only, no microphone, up to 10 people). You go straight into a room
+with people: a random room of your type with space, or (voice) a live public
+room; otherwise waiters of the same type are grouped (up to the cap) and one
+of them opens a new anonymous, unlisted random room for the group. The screen
+shows how many are waiting and a **Cancel** button. After leaving:
+**Again** (back to waiting, not the same room) or **To top**. How it works:
+DESIGN.md, "Random matching".
+
 ## Develop
 
 ```sh

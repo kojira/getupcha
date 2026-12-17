@@ -752,6 +752,73 @@ not show our rooms as broken broadcasts), host opt-in, off by default
   viewers' IPs are seen by the relays. Moderation is the host's: make the
   room private, or end it and start a new one (a new link).
 
+## Random matching (ランダム, v17)
+
+A waiting room at `/#/random` (top screen: ランダム), no login, guests named
+ななしさん. No server: waiters coordinate only on the room relays.
+`src/random.ts` holds the events, the grouping and the handshake; the page
+(`showRandom` in `src/main.ts`) wires them to one subscription.
+
+- **Room types**: 音声あり (voice, a normal room; up to **6**) or 音声なし
+  (text: chat only, up to **10**). The waiter picks one (default 音声あり,
+  remembered); waiters match only with the same type. A text room's `Call`
+  runs with `media: false`: signalling, hellos and chat only, no WebRTC link,
+  no mic prompt, no AudioContext mix; the mic, hand, camera and Start
+  speaking controls are hidden. Text rooms exist only via ランダム (the start
+  step is unchanged). In a random voice room the host approves everyone who
+  arrives once (anyone may start speaking; the mic is still asked for only on
+  their tap).
+- **Kinds** (getupcha-only, next to 31333/21333, not in the registry):
+  - **31334** waiter presence, parameterized replaceable, `d` =
+    `getupcha-random`, NIP-40 expiration +110 s, refreshed every **50 s** while
+    waiting (100 waiters ≈ 2 events/s on the relays). Content
+    `{"v":1,"status":"waiting","type":"voice"|"text"}`. On cancel, match or
+    pagehide: a `gone` replacement (60 s expiration; `room` = the random
+    room's tag it went to, so others count that place) and a NIP-09 deletion.
+    Key: a fresh throwaway key per visit of the waiting room.
+  - **31335** random-room listing, host only (the per-call host key), `d` =
+    room tag, expiration +150 s, refreshed every 60 s and when the member
+    count changes (at most every 10 s). Content
+    `{"v":1,"status":"open","type","n":<people>,"cap":6|10,"url":<join URL>}`;
+    on end an `ended` replacement plus a NIP-09 deletion. Like 31333 the URL
+    must be a v2 link whose fingerprint names the signer and whose secret
+    derives `d`. /#/live never reads this kind: random rooms are not listed.
+  - **21334** handshake (ephemeral): `invite` / `accept` / `go` / `cancel`,
+    NIP-44 sealed to the one recipient (`["p", <pubkey>]`), from the waiter
+    keys. A `go` carries the room fragment and must name a room whose host
+    fingerprint is the sender's.
+- **One REQ** with four filters: 31334 (`#d`, since now−120 s, limit 300),
+  31335 (since now−150 s, limit 100), 31333 (the live list's filter), and
+  21334 `#p` = us (since now−10 s). Kept open; no polling. Signatures,
+  expirations, future timestamps (60 s skew), our own events and old
+  handshake messages (> 30 s) are dropped.
+- **Plan** (`planFor`, once a second, local arithmetic only, after a 2.5 s
+  first look): everyone sorts the same-type waiters by `sha256(pubkey + ":" +
+  bucket)` (30 s buckets: random but shared).
+  1. Rooms with people and space first: random rooms of our type (space =
+     cap − n − waiters already gone into it) take the first waiters by rank;
+     a live public room (voice only; no cap of ours) takes anyone left, at
+     random. The room just left (もう一度) is excluded.
+  2. Otherwise the rest are cut into ceil(n / cap) groups of near-equal size
+     (100 voice waiters → 17 rooms, 100 text waiters → 10); the first of each
+     group of two or more hosts.
+  3. Otherwise wait: 「相手を探しています…」, the number waiting (same type),
+     the type picker, キャンセル.
+- **Handshake** (`MatchCore`), race-safe: the host sends `invite` (nonce) to
+  its group; an invitee that is still free accepts one invite at a time
+  (`locked`) and ignores the rest; the host sends `go` once all accepted, or
+  after 4 s to those who did (none by 8 s → back to waiting). Late accepts get
+  `cancel`. An invitee joins only on the `go` with its nonce from the host it
+  accepted; no `go` in 12 s → back to waiting. Two who both think they host
+  (different views): the lower pubkey keeps hosting, the other accepts. So
+  nobody hosts twice and nobody joins two rooms; views that differ only
+  leave someone waiting a round longer. A waiter that missed an invite is
+  skipped by that host until its presence is refreshed.
+- **The host** creates the room as before (anonymous mode, private: never on
+  /#/live), named ランダムトーク, and lists it as 31335; later waiters fill it.
+- **After leaving** a room entered from here: もう一度 (back to the waiting
+  room, excluding that room) and トップへ.
+
 ## Signalling load (estimates, 30 listeners + 3 speakers + host)
 
 Steady state, events published per minute (hello every 10 s each):
@@ -998,6 +1065,8 @@ modes, speaker "connecting" feedback.
 - `src/peek.ts` – the join screen's read-only look at the room (`RoomPeek`).
 - `src/live.ts` – public rooms: the kind 31333 listing (build, parse and
   checks, `LiveAnnouncer` refresh/end, `LiveList`, the list's filter).
+- `src/random.ts` – ランダム: waiter presence (31334), random-room listing
+  (31335), the sealed handshake (21334), grouping (`planFor`) and `MatchCore`.
 - `src/signal.ts` – message rules: offer role, replay window, dedupe.
 - `src/relays.ts` – tiny multi-relay client (publish all / subscribe all,
   rate-limit backoff, NIP-42 AUTH).
