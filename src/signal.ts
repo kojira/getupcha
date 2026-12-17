@@ -102,6 +102,8 @@ export interface SignalMessage {
   listeners?: number;
   /** listener hello: whether the hand is raised (repairs a lost raise/lower) */
   hand?: boolean;
+  /** peer-room hello: the sender's mic is off */
+  muted?: boolean;
   /** hello: please (re)build our link — we pressed Retry or no offer came */
   retry?: boolean;
   /** host hello: the room mode (v1 link: re-asserts the one in the link, the stricter wins; v2 link: authoritative) */
@@ -244,6 +246,7 @@ export function parseSignal(json: string, eventPubkey: string): SignalMessage | 
   if (m.listeners !== undefined && !(Number.isInteger(m.listeners) && m.listeners >= 0)) return null;
   if (m.hand !== undefined && typeof m.hand !== 'boolean') return null;
   if (m.retry !== undefined && typeof m.retry !== 'boolean') return null;
+  if (m.muted !== undefined && typeof m.muted !== 'boolean') return null;
   // An unknown mode (a newer client?) is read as the strictest one.
   if (m.mode !== undefined && !isRoomMode(m.mode)) m.mode = 'anonymous';
   if (m.people !== undefined) {

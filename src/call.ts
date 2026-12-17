@@ -93,6 +93,8 @@ export interface PeerView {
   /** false = no name has been sent to us; `profile.name` is the local anonymous label */
   named: boolean;
   role: Role;
+  /** peer rooms: whether its mic is off, as its hello says (undefined = not said) */
+  muted?: boolean;
   /** the WebRTC link we have (or want) with this peer; null = none (e.g. listener ↔ speaker) */
   link: LinkKind | null;
   state: PeerState;
@@ -222,6 +224,12 @@ export interface CallOptions {
   iceServers?: RTCIceServer[];
   /** false = a text-only room (音声なし): no WebRTC links at all, only the signalling (hello, chat) */
   media?: boolean;
+  /**
+   * A peer room (from a waiting room): no host and no roles. Everyone is a
+   * speaker on a full mesh (with `media`), hellos are broadcast with the mic
+   * state, and no host is ever pinned, so nobody can claim one.
+   */
+  peer?: boolean;
   /** when a link counts as failed (tests shorten these); default DEFAULT_CONNECT_TIMEOUTS */
   connectTimeouts?: ConnectTimeouts;
 }
@@ -261,6 +269,8 @@ interface Peer {
   /** the role the peer claims in its hello */
   claim: unknown;
   role: Role;
+  /** peer rooms: the mic state from its hello */
+  muted: boolean | undefined;
   lastSeen: number;
   /** when the current link attempt began (first sight, or last rebuild) */
   attemptStart: number;
@@ -324,6 +334,8 @@ export class Call {
   private hands = new Map<string, Hand>();
   private handRaised = false;
   private hostListenerCount = 0;
+  /** peer rooms: our mic is off (said in our hello) */
+  private micMuted = true;
   private chatLimiter = new RateLimiter(3, 1000);
   /** inbound flood guard per sender (more generous than our own send limit) */
   private chatInLimits = new Map<string, RateLimiter>();
@@ -377,7 +389,7 @@ export class Call {
   constructor(private opts: CallOptions, private events: CallEvents) {
     this.sk = opts.secretKey ?? generateSecretKey();
     this.pubkey = getPublicKey(this.sk);
-    this.claim = opts.role;
+    this.claim = opts.peer ? 'speaker' : opts.role;
     this.mode = opts.mode;
     this.roomName = opts.roomName ?? '';
     this.identity = opts.identity ?? null;
@@ -432,7 +444,16 @@ export class Call {
 
   /** Our effective role: speaker needs the host's approval and our own mic. */
   get role(): Role {
-    return effectiveRole(this.claim, this.pubkey, this.hostPin.pubkey, this.roster);
+    return this.roleOf(this.claim, this.pubkey);
+  }
+
+  /** A participant's effective role; in a peer room everyone is a speaker. */
+  private roleOf(claim: unknown, pubkey: string): Role {
+    return this.opts.peer ? 'speaker' : effectiveRole(claim, pubkey, this.hostPin.pubkey, this.roster);
+  }
+
+  get isPeerRoom(): boolean {
+    return this.opts.peer === true;
   }
 
   get isHost(): boolean {
@@ -447,7 +468,7 @@ export class Call {
       handRaised: this.handRaised,
       listenerCount: this.isHost ? this.listenerCount() : this.hostListenerCount,
       mode: this.mode,
-      stage: this.claim === 'speaker' ? stageState(true, this.hostLinkUp(), this.stageSince, Date.now()) : 'idle',
+      stage: this.claim === 'speaker' && !this.opts.peer ? stageState(true, this.hostLinkUp(), this.stageSince, Date.now()) : 'idle',
       roomName: this.roomName,
       hostVideo: this.hostVideo(),
     };
@@ -618,7 +639,7 @@ export class Call {
         ...extra,
       });
     } else if (role === 'speaker') {
-      this.send({ type: 'hello', role, ...extra });
+      this.send({ type: 'hello', role, ...(this.opts.peer && this.opts.media !== false ? { muted: this.micMuted } : {}), ...extra });
     } else if (this.hostPin.pubkey) {
       // Listeners talk to the host only; with a v2 link they wait for the host's hello (its fingerprint pins it).
       this.send({ type: 'hello', role, to: this.hostPin.pubkey, hand: this.handRaised, ...extra });
@@ -739,7 +760,7 @@ export class Call {
       return; // v2 only accepts sealed SDP/ICE
     }
     // v2 link: the first signed host hello whose key matches the fingerprint pins the host.
-    if (this.hostPin.offer(m)) this.roster.hostPubkey = m.from;
+    if (!this.opts.peer && this.hostPin.offer(m)) this.roster.hostPubkey = m.from;
     if (m.identity) this.checkIdentity(m.from, m);
     this.handle(m, ev.id).catch((e) => console.warn('signal error', m.type, e));
   }
@@ -797,6 +818,7 @@ export class Call {
     if (m.profile) peer.profile = m.profile;
     if (m.type === 'hello') {
       peer.claim = m.role;
+      if (m.muted !== undefined) peer.muted = m.muted;
       if (this.isHost && peer.role === 'listener' && m.hand !== undefined) this.setHand(peer, m.hand);
       const wasRole = peer.role;
       this.refreshRole(peer);
@@ -835,6 +857,7 @@ export class Call {
       // An offer without a prior hello: a mesh offer comes from a speaker.
       claim: m.type === 'hello' ? m.role : 'speaker',
       role: 'listener',
+      muted: m.muted,
       lastSeen: Date.now(),
       attemptStart: Date.now(),
       lastNudge: 0,
@@ -863,14 +886,14 @@ export class Call {
       bytesSent: 0,
       bytesSentAt: 0,
     };
-    peer.role = effectiveRole(peer.claim, peer.pubkey, this.hostPin.pubkey, this.roster);
+    peer.role = this.roleOf(peer.claim, peer.pubkey);
     this.peers.set(m.from, peer);
     this.updateLink(peer);
     return peer;
   }
 
   private refreshRole(peer: Peer) {
-    const role = effectiveRole(peer.claim, peer.pubkey, this.hostPin.pubkey, this.roster);
+    const role = this.roleOf(peer.claim, peer.pubkey);
     if (role === peer.role) return;
     peer.role = role;
     if (role !== 'listener') this.hands.delete(peer.pubkey);
@@ -1039,7 +1062,7 @@ export class Call {
     }
     if (!lim.take()) return;
     const peer = this.peers.get(m.from);
-    const role = peer?.role ?? effectiveRole(undefined, m.from, this.hostPin.pubkey, this.roster);
+    const role = peer?.role ?? this.roleOf(undefined, m.from);
     if (peer && !peer.profile) {
       // An anonymous listener has chatted: from now on it is named.
       peer.profile = m.profile!;
@@ -1663,6 +1686,10 @@ export class Call {
 
   setMuted(muted: boolean) {
     for (const t of this.localStream?.getAudioTracks() ?? []) t.enabled = !muted;
+    if (this.opts.peer && muted !== this.micMuted) {
+      this.micMuted = muted;
+      this.helloSoon();
+    }
   }
 
   /** Our mic is sending: a live, enabled local audio track (the host's silent start track is disabled). */
@@ -1791,6 +1818,7 @@ export class Call {
         profile: p.profile ? this.shownProfile(p.pubkey, p.profile) : this.anonymousProfile(p.pubkey),
         named: p.profile !== null,
         role: p.role,
+        ...(p.muted !== undefined ? { muted: p.muted } : {}),
         link: p.link,
         state: p.state,
         retrying: p.autoRetrying && p.state !== 'connected' && p.state !== 'failed',
