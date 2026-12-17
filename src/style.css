@@ -385,8 +385,9 @@ button.chip:hover { color: var(--ink-primary); }
 .secondary-join { height: var(--touch); padding: 0 var(--gutter); color: var(--ink-secondary); font-size: var(--fs-body); font-weight: var(--fw-medium); gap: 7px; }
 .secondary-join:hover, .secondary-join:focus-visible { color: var(--ink-primary); background-color: var(--bg-card); }
 .secondary-join .icon { width: 15px; height: 15px; }
-/* top: 配信を見る and リンクで参加 side by side */
-.secondary-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-1); }
+/* top: 配信を見る, ランダム and リンクで参加 side by side (one row at 390 wide) */
+.secondary-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; }
+.secondary-row .secondary-join { padding: 0 8px; gap: 6px; }
 .legal-row { margin-top: auto; padding-top: var(--gutter); display: flex; align-items: center; justify-content: center; opacity: 0; animation: fadeOnly 300ms ease 440ms forwards; }
 .legal-domain { font-size: var(--fs-small); line-height: 12px; color: var(--ink-muted); }
 /* PWA extras on the top: a small dismissible pill in the design's chip style */
@@ -898,3 +899,13 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; gap:
 .live-join .icon { width: 15px; height: 15px; }
 .live-status { text-align: center; margin: var(--sp-8) 0; }
 #room-visibility { margin: 0; }
+/* ランダム: the waiting room */
+.random-head .hero-title { display: flex; align-items: center; gap: var(--sp-2); }
+.random-head .hero-title .spinner { width: 0.7em; height: 0.7em; color: var(--brand-red); }
+.random-count { margin: 0 0 var(--sp-3); font-weight: var(--fw-medium); color: var(--ink-primary); }
+.random-body .form-card { padding-top: var(--sp-5); }
+.random-body .segment .icon { width: 15px; height: 15px; }
+#random-type-note { margin: var(--sp-4) 0 0; }
+#random-cancel { margin: var(--sp-8) auto 0; display: flex; }
+.leave-body .cta-stack { opacity: 1; transform: none; animation: none; }
+#text-room-note { white-space: normal; }

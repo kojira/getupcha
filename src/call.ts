@@ -220,6 +220,8 @@ export interface CallOptions {
   /** used by the host to mix the listener feed */
   audioCtx?: AudioContext;
   iceServers?: RTCIceServer[];
+  /** false = a text-only room (音声なし): no WebRTC links at all, only the signalling (hello, chat) */
+  media?: boolean;
   /** when a link counts as failed (tests shorten these); default DEFAULT_CONNECT_TIMEOUTS */
   connectTimeouts?: ConnectTimeouts;
 }
@@ -382,7 +384,7 @@ export class Call {
     this.localStream = opts.localStream;
     this.hostPin = new HostPin(opts.link, opts.hostPubkey);
     this.roster = new Roster(this.hostPin.pubkey);
-    if (this.claim === 'host') {
+    if (this.claim === 'host' && opts.media !== false) {
       if (!opts.audioCtx) throw new Error('the host needs an AudioContext to mix the listener feed');
       this.mixer = new Mixer(opts.audioCtx);
       const mic = this.localStream?.getAudioTracks()[0];
@@ -820,7 +822,7 @@ export class Call {
       peer.claim = 'speaker';
       this.refreshRole(peer);
     }
-    const wanted = linkKind(this.role, peer.role);
+    const wanted = this.opts.media === false ? null : linkKind(this.role, peer.role);
     if (!wanted || (m.link ?? 'mesh') !== wanted) return;
     if (m.type === 'offer' || m.type === 'answer') await this.onDescription(peer, m, wanted);
     else if (m.type === 'ice') for (const c of m.candidates ?? []) await this.onIce(peer, c);
@@ -877,7 +879,7 @@ export class Call {
 
   /** Opens, switches or closes the WebRTC link to a peer depending on both roles. */
   private updateLink(peer: Peer) {
-    const wanted = linkKind(this.role, peer.role);
+    const wanted = this.opts.media === false ? null : linkKind(this.role, peer.role);
     if (peer.link !== wanted) {
       if (peer.pc) this.closePc(peer);
       peer.link = wanted;
