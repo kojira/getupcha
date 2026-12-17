@@ -143,7 +143,7 @@ test('text group room: a third joiner fills it; the coordinator leaves, the room
     await expect(p.locator('#mute')).toBeHidden();
     await expectNoHostControls(p);
   }
-  expect(await a.evaluate(() => (window as any).__nostrCall.peerViews().map((p: any) => p.link))).toEqual([null]);
+  await expect.poll(() => a.evaluate(() => (window as any).__nostrCall.peerViews().map((p: any) => p.link)), { timeout: 15_000 }).toEqual([null]);
   // Listed once, by the coordinator (the lowest call pubkey).
   await expect.poll(() => listings().filter((l) => l.status === 'open'), { timeout: 20_000 }).toEqual([expect.objectContaining({ type: 'text', n: 2, cap: 10 })]);
   expect(relay.stored(LIVE_KIND)).toEqual([]);
