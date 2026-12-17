@@ -16,7 +16,9 @@ import {
   newRoomSecret,
   parseRoomFragment,
   roomFragmentFromText,
+  type RoomKeys,
   type RoomLink,
+  type RoomLinkV2,
   type RoomMode,
 } from './room';
 import { RoomPeek, type RoomPreview } from './peek';
@@ -27,20 +29,28 @@ import {
   MATCH_KIND,
   MatchCore,
   RANDOM_ROOM_KIND,
+  RANDOM_TYPES,
   RandomRoomAnnouncer,
   WAITER_KIND,
   ROOM_CAP,
   bucketOf,
+  hasVoice,
+  isListedType,
+  isNewer,
   isRandomType,
   matchEvent,
   matchFilters,
   openMatchEvent,
+  openRoomsFor,
   parseRandomRoom,
   parseWaiter,
+  peerCoordinator,
   planFor,
+  sameKindWaiters,
+  waiterFilter,
+  waitingCounts,
   WaiterPresence,
   type MatchMessage,
-  type OpenRoom,
   type RandomRoom,
   type RandomType,
   type Waiter,
@@ -896,8 +906,6 @@ interface HostSession {
   listed?: boolean;
   /** unix seconds, for the listing */
   startedAt?: number;
-  /** a random room (ランダム): its type; listed as a random room while open */
-  random?: RandomType;
 }
 
 /** Our saved host key for this link, if this tab created the room. */
@@ -916,16 +924,15 @@ function loadHostSession(link: RoomLink): HostSession | null {
       roomName: cleanRoomName(x.name) ?? '',
       listed: x.pub === true,
       startedAt: Number.isInteger(x.started) ? x.started : undefined,
-      random: isRandomType(x.rnd) ? x.rnd : undefined,
     };
   } catch {
     return null;
   }
 }
 
-function saveHostSession(link: RoomLink, sk: Uint8Array, mode: RoomMode, roomName: string, listed = false, startedAt?: number, random?: RandomType) {
+function saveHostSession(link: RoomLink, sk: Uint8Array, mode: RoomMode, roomName: string, listed = false, startedAt?: number) {
   if (link.v === 1) sessionStorage.setItem(HOST_KEY_PREFIX + link.hostPubkey, toHex(sk));
-  else sessionStorage.setItem(HOST_KEY_PREFIX + link.hostFp, JSON.stringify({ sk: toHex(sk), mode, name: roomName, pub: listed, started: startedAt, rnd: random }));
+  else sessionStorage.setItem(HOST_KEY_PREFIX + link.hostFp, JSON.stringify({ sk: toHex(sk), mode, name: roomName, pub: listed, started: startedAt }));
 }
 
 /** The join screen's read-only look at the room; closed when the screen goes (or handed to the room as its result). */
@@ -1164,11 +1171,12 @@ function showTop(error?: string) {
   join.onclick = () => paste.open();
   const browse = el('button', { className: 'secondary-join', id: 'browse-live-button', type: 'button' }, icon('radio'), el('span', { textContent: t.browseLive }));
   browse.onclick = openLiveList;
-  const random = el('button', { className: 'secondary-join', id: 'random-button', type: 'button' }, icon('shuffle'), el('span', { textContent: t.randomButton }));
+  // ランダム: the second big entry, tonal under the start pill.
+  const random = el('button', { className: 'random-pill', id: 'random-button', type: 'button' }, icon('shuffle'), el('span', { textContent: t.randomButton }));
   random.onclick = () => openRandom();
   const hint = iosInstallHint();
   const errorBox = error ? el('div', { className: 'notice error', role: 'alert', textContent: error }) : null;
-  col.append(...(hint ? [hint] : []), ...(errorBox ? [errorBox] : []), hero, samplePreview(), caps, el('div', { className: 'cta-stack' }, start, el('div', { className: 'secondary-row' }, browse, random, join)), domainFooter());
+  col.append(...(hint ? [hint] : []), ...(errorBox ? [errorBox] : []), hero, samplePreview(), caps, el('div', { className: 'cta-stack' }, start, random, el('div', { className: 'secondary-row' }, browse, join)), domainFooter());
   app.append(bar, col, paste.root, settings.root);
 }
 
@@ -1201,6 +1209,17 @@ async function joinFromList(room: LiveRoom, button: HTMLButtonElement) {
   const name = localStorage.getItem(NAME_KEY)?.trim() || t.defaultGuestName;
   try {
     await startCall(room.link, name, 'anonymous', '', null, null);
+  } catch (e) {
+    console.error(e);
+    route();
+  }
+}
+
+/** 配信中の部屋にランダムに入る picked `room` (the URL already names it): straight in, as the earlier random path did (saved name or ななしさん). */
+async function joinLiveRoom(room: LiveRoom, fromRandomLive: boolean) {
+  const name = localStorage.getItem(NAME_KEY)?.trim() || t.defaultGuestName;
+  try {
+    await startCall(room.link, name, 'anonymous', '', null, null, undefined, fromRandomLive);
   } catch (e) {
     console.error(e);
     route();
@@ -1292,31 +1311,140 @@ function showLive() {
   app.append(bar, col, settings.root);
 }
 
-/** The waiting room (ランダム): its own hash route, like the live list. */
+/** ランダム: the chooser and its options, each on its own hash route like the live list. */
 const RANDOM_ROUTE = '#/random';
-const RANDOM_TYPE_KEY = 'nostr-call:random-type';
+const RANDOM_LIVE_ROUTE = '#/random/live';
+const randomKindRoute = (kind: RandomType) => `${RANDOM_ROUTE}/${kind}`;
 /** The waiting room plans only after it has listened this long (a first view of who is there). */
 const RANDOM_SETTLE_MS = 2_500;
-/** もう一度: the room just left is not picked again (this visit of the waiting room). */
+/** もう一度 / 次の人へ: the room just left is not picked again (this visit of the waiting room). */
 let randomExclude: string | null = null;
 
-function openRandom(exclude?: string) {
+function openRandom(to = RANDOM_ROUTE, exclude?: string) {
   randomExclude = exclude ?? null;
-  if (location.hash === RANDOM_ROUTE) history.replaceState(null, '', location.pathname + location.search + RANDOM_ROUTE);
-  else history.pushState(null, '', location.pathname + location.search + RANDOM_ROUTE);
+  if (location.hash === to) history.replaceState(null, '', location.pathname + location.search + to);
+  else history.pushState(null, '', location.pathname + location.search + to);
   route();
 }
 
+/** Cancel on a waiting screen: back to the chooser in place (Back then does not reopen the waiting screen). */
+function backToChooser() {
+  history.replaceState(null, '', location.pathname + location.search + RANDOM_ROUTE);
+  route();
+}
+
+/** sessionStorage: this tab is in a peer room (fragment → kind), so a reload goes back in rather than to the join screen. */
+const PEER_ROOM_KEY_PREFIX = 'nostr-call:peer:';
+
+const RANDOM_KIND_ICONS: Record<RandomType, IconName> = { voice: 'mic', text: 'chat', voice1: 'person', text1: 'person' };
+const randomKindTitle = (kind: RandomType) => t.randomKindTitle[kind];
+const randomKindLine = (kind: RandomType) => t.randomKindLine[kind](ROOM_CAP[kind]);
+const randomVoiceGlyph = (kind: RandomType): IconName => (hasVoice(kind) ? 'mic' : 'chat');
+
 /**
- * ランダム: the waiting room. One subscription (`matchFilters`: recent waiters,
- * random rooms, public rooms, handshake messages to us) on the room relays; our
- * presence (`WaiterPresence`) is refreshed politely and gone + deleted on leave.
- * Every second the shared view is turned into a plan (`planFor`): a room with
- * people and space → go in; else a group of waiters → its first member invites
- * the others (`MatchCore`) and opens a new anonymous random room; else wait.
- * The plan is local arithmetic; only the handshake and presence go out.
+ * ランダム: the chooser. Five options (a live room at random, and the four
+ * waiting rooms); each shows how many are there now, from one subscription
+ * (waiter presences and the live list's filter in one REQ). Nothing is published.
  */
-function showRandom() {
+function showRandomChooser() {
+  stopPeek();
+  app.replaceChildren();
+  app.className = 'page-view random-view';
+  setRoomTitle(null, undefined);
+  const settings = settingsSheet();
+  const { bar, col } = pageShell(settings);
+  const waiters = new Map<string, Waiter>();
+  const liveRooms = new LiveList();
+  const counts = new Map<string, HTMLElement>();
+
+  function option(key: 'live' | RandomType, iconName: IconName, title: string, line: string, route: string, extra?: IconName): HTMLElement {
+    const count = el('span', { className: 'random-option-count body-small' });
+    counts.set(key, count);
+    const glyph = el('span', { className: 'random-option-icon' }, icon(iconName));
+    if (extra) glyph.append(el('span', { className: 'random-option-badge' }, icon(extra)));
+    const b = el(
+      'button',
+      { className: 'random-option', id: `random-option-${key}`, type: 'button' },
+      glyph,
+      el('span', { className: 'random-option-text' }, el('span', { className: 'random-option-title', textContent: title }), el('span', { className: 'random-option-line', textContent: line })),
+      count,
+    );
+    b.onclick = () => openRandom(route);
+    return el('li', {}, b);
+  }
+
+  function render() {
+    const now = Math.floor(Date.now() / 1000);
+    const n = waitingCounts(waiters.values(), now);
+    for (const kind of RANDOM_TYPES) {
+      const c = counts.get(kind)!;
+      c.textContent = n[kind] ? t.randomWaitingNow(n[kind]) : '';
+      c.dataset.count = String(n[kind]);
+    }
+    const live = liveRooms.rooms(now).length;
+    const c = counts.get('live')!;
+    c.textContent = live ? t.randomLiveNow(live) : '';
+    c.dataset.count = String(live);
+  }
+
+  const list = el(
+    'ul',
+    { className: 'random-options', id: 'random-options' },
+    option('live', 'radio', t.randomLiveTitle, t.randomLiveLine, RANDOM_LIVE_ROUTE),
+    ...RANDOM_TYPES.map((k) => option(k, RANDOM_KIND_ICONS[k], randomKindTitle(k), randomKindLine(k), randomKindRoute(k), ROOM_CAP[k] === 2 ? randomVoiceGlyph(k) : undefined)),
+  );
+  const authKey = generateSecretKey();
+  const pool = new RelayPool(
+    loadRelays(),
+    [waiterFilter(), liveFilter()],
+    (ev) => {
+      const now = Math.floor(Date.now() / 1000);
+      if (ev.kind === WAITER_KIND) {
+        const w = parseWaiter(ev, now);
+        if (w && isNewer(waiters.get(w.pubkey), w)) {
+          waiters.set(w.pubkey, w);
+          render();
+        }
+        return;
+      }
+      const room = parseListing(ev, now);
+      if (!room) return;
+      if (room.status === 'ended') {
+        if (liveRooms.apply(room)) render();
+      } else void listingMatchesRoom(room).then((ok) => ok && liveRooms.apply(room as LiveRoom) && list.isConnected && render());
+    },
+    () => {},
+    (tmpl) => finalizeEvent(tmpl, authKey),
+  );
+  const clock = setInterval(render, 10_000);
+  stopRandom = () => {
+    clearInterval(clock);
+    pool.close();
+  };
+  render();
+  const eyebrowDot = el('span', { className: 'live-pulse' });
+  eyebrowDot.setAttribute('aria-hidden', 'true');
+  col.append(
+    el(
+      'section',
+      { className: 'screen-head' },
+      el('div', { className: 'eyebrow' }, eyebrowDot, el('span', { textContent: t.randomEyebrow })),
+      el('h1', { className: 'hero-title', id: 'screen-title', textContent: t.randomChooseTitle }),
+      el('p', { className: 'hero-sub', textContent: t.randomChooseSub }),
+    ),
+    list,
+    domainFooter(),
+  );
+  app.append(bar, col, settings.root);
+}
+
+/**
+ * 配信中の部屋にランダムに入る: one subscription to the live list's filter;
+ * after a short first look, a live room at random (not the one just left).
+ * None live: say so and wait on the same subscription, going in when one
+ * appears. Nothing is published.
+ */
+function showRandomLive() {
   stopPeek();
   app.replaceChildren();
   app.className = 'page-view random-view';
@@ -1325,14 +1453,93 @@ function showRandom() {
   const { bar, col } = pageShell(settings);
   const exclude = randomExclude;
   randomExclude = null;
+  const rooms = new LiveList();
+  let settled = false;
+  let done = false;
+  const title = el('h1', { className: 'hero-title', id: 'screen-title' }, el('span', { className: 'spinner', id: 'random-spinner' }), el('span', { textContent: t.randomLiveFinding }));
+  const sub = el('p', { className: 'hero-sub', id: 'random-live-status' });
+  sub.setAttribute('role', 'status');
+  const cancel = el('button', { className: 'btn tonal', id: 'random-cancel', type: 'button' }, icon('close'), el('span', { textContent: t.cancel }));
+  cancel.onclick = () => {
+    stop();
+    backToChooser();
+  };
 
-  const savedType = localStorage.getItem(RANDOM_TYPE_KEY);
-  let type: RandomType = isRandomType(savedType) ? savedType : 'voice';
+  function pick() {
+    if (done || !settled) return;
+    const live = rooms.rooms().filter((r) => r.roomTag !== exclude);
+    if (!live.length) {
+      title.lastElementChild!.textContent = t.randomNoLive;
+      title.dataset.state = 'none';
+      sub.textContent = t.randomNoLiveSub;
+      return;
+    }
+    done = true;
+    stop();
+    title.lastElementChild!.textContent = t.randomJoining;
+    const room = live[Math.floor(Math.random() * live.length)];
+    history.replaceState(null, '', location.pathname + location.search + room.fragment);
+    void joinLiveRoom(room, true);
+  }
+
+  const authKey = generateSecretKey();
+  const pool = new RelayPool(
+    loadRelays(),
+    liveFilter(),
+    (ev) => {
+      const room = parseListing(ev);
+      if (!room) return;
+      if (room.status === 'ended') rooms.apply(room);
+      else void listingMatchesRoom(room).then((ok) => ok && rooms.apply(room as LiveRoom) && pick());
+    },
+    () => {},
+    (tmpl) => finalizeEvent(tmpl, authKey),
+  );
+  const settle = setTimeout(() => {
+    settled = true;
+    pick();
+  }, RANDOM_SETTLE_MS);
+  function stop() {
+    clearTimeout(settle);
+    pool.close();
+    if (stopRandom === stop) stopRandom = null;
+  }
+  stopRandom = stop;
+  const eyebrowDot = el('span', { className: 'live-pulse' });
+  eyebrowDot.setAttribute('aria-hidden', 'true');
+  col.append(
+    el('section', { className: 'screen-head random-head' }, el('div', { className: 'eyebrow' }, eyebrowDot, el('span', { textContent: t.randomLiveTitle })), title, sub),
+    el('div', { className: 'form-body random-body' }, cancel),
+    domainFooter(),
+  );
+  app.append(bar, col, settings.root);
+}
+
+/**
+ * A waiting room (one of the four kinds). One subscription (`matchFilters`:
+ * recent waiters, peer-room listings, handshake messages to us) on the room
+ * relays; our presence (`WaiterPresence`) is refreshed politely and gone +
+ * deleted on leave. Every second the shared view of the same kind becomes a
+ * plan (`planFor`): a peer room of this kind with space → go in; else a group
+ * of waiters → its first member invites the others (`MatchCore`) and opens a
+ * new peer room; else wait. The plan is local arithmetic; only the handshake
+ * and presence go out.
+ */
+function showRandomWait(kind: RandomType) {
+  stopPeek();
+  app.replaceChildren();
+  app.className = 'page-view random-view';
+  app.dataset.kind = kind;
+  setRoomTitle(null, undefined);
+  const settings = settingsSheet();
+  const { bar, col } = pageShell(settings);
+  const exclude = randomExclude;
+  randomExclude = null;
+
   const sk = generateSecretKey();
   const me = getPublicKey(sk);
   const waiters = new Map<string, Waiter>();
   const randomRooms = new Map<string, RandomRoom>();
-  const liveRooms = new LiveList();
   /** waiters who missed our invite, by the presence version they had then */
   const skip = new Map<string, number>();
   let presenceSince = 0;
@@ -1341,89 +1548,61 @@ function showRandom() {
   const count = el('p', { className: 'body-medium random-count', id: 'random-count' });
   count.setAttribute('role', 'status');
   const title = el('h1', { className: 'hero-title', id: 'screen-title' }, el('span', { className: 'spinner', id: 'random-spinner' }), el('span', { textContent: t.randomSearching }));
-  const note = el('p', { className: 'body-small muted', id: 'random-type-note' });
-  const picker = segmented<RandomType>('random-type', t.randomType, ['voice', 'text'], (v) => (v === 'voice' ? ['mic', t.randomVoice] : ['chat', t.randomText]), (v) => setType(v));
-  picker.set(type);
+  const kindCard = el(
+    'div',
+    { className: 'random-kind', id: 'random-kind' },
+    el('span', { className: 'random-option-icon' }, icon(RANDOM_KIND_ICONS[kind])),
+    el('span', { className: 'random-option-text' }, el('span', { className: 'random-option-title', textContent: randomKindTitle(kind) }), el('span', { className: 'random-option-line', textContent: randomKindLine(kind) })),
+  );
+  kindCard.dataset.kind = kind;
   const cancel = el('button', { className: 'btn tonal', id: 'random-cancel', type: 'button' }, icon('close'), el('span', { textContent: t.cancel }));
   cancel.onclick = () => {
     leave();
-    goTop();
+    backToChooser();
   };
 
   function renderCount() {
-    const now = Math.floor(Date.now() / 1000);
-    let n = 1;
-    for (const w of waiters.values()) if (w.pubkey !== me && w.waiting && w.type === type && w.expiresAt > now) n++;
+    const n = 1 + sameKindWaiters(me, kind, waiters.values()).length;
     count.textContent = t.randomWaiting(n);
     count.dataset.count = String(n);
-    note.textContent = type === 'voice' ? t.randomVoiceNote(ROOM_CAP.voice) : t.randomTextNote(ROOM_CAP.text);
   }
 
   const send = (to: string, msg: MatchMessage) => void pool.publish(matchEvent(msg, sk, to));
-  let core = new MatchCore(me, type, send);
-  const presence = new WaiterPresence(type, sk, (ev) => void pool.publish(ev));
+  const core = new MatchCore(me, kind, send);
+  const presence = new WaiterPresence(kind, sk, (ev) => void pool.publish(ev));
 
-  function setType(next: RandomType) {
-    if (next === type || leaving) return;
-    type = next;
-    localStorage.setItem(RANDOM_TYPE_KEY, next);
-    core.reset();
-    core = new MatchCore(me, type, send);
-    presence.setType(next);
-    renderCount();
-  }
-
-  /** Rooms with people and space for our type (the one just left excluded). */
-  function openRooms(now: number): OpenRoom[] {
-    const out: OpenRoom[] = [];
-    for (const r of randomRooms.values()) {
-      if (!r.open || r.type !== type || r.expiresAt <= now || r.roomTag === exclude || r.pubkey === me) continue;
-      let pending = 0;
-      for (const w of waiters.values()) if (!w.waiting && w.room === r.roomTag && w.createdAt > r.createdAt) pending++;
-      const space = r.cap - r.count - pending;
-      if (space > 0) out.push({ roomTag: r.roomTag, fragment: r.fragment, space });
-    }
-    // Public rooms are voice broadcasts with a host there; no cap of ours.
-    if (type === 'voice') for (const r of liveRooms.rooms(now)) if (r.roomTag !== exclude) out.push({ roomTag: r.roomTag, fragment: r.fragment, space: Infinity });
-    return out;
-  }
-
-  function go(fragment: string, roomTag: string, kind: RandomType | null, host: { sk: Uint8Array } | null) {
+  function go(fragment: string, roomTag: string) {
     if (leaving) return;
     const link = parseRoomFragment(fragment);
     if (!link || link.v !== 2) return;
     core.finish();
     leave(roomTag);
     title.lastElementChild!.textContent = t.randomJoining;
-    const name = localStorage.getItem(NAME_KEY)?.trim() || t.defaultGuestName;
-    if (host) saveHostSession(link, host.sk, 'anonymous', t.randomRoomName, false, Math.floor(Date.now() / 1000), kind ?? 'voice');
     history.replaceState(null, '', location.pathname + location.search + fragment);
-    // A public room joined from here is a voice room: もう一度 after it too.
-    startCall(link, name, 'anonymous', '', null, null, undefined, kind ?? 'voice').catch((e) => {
+    startPeerRoom(link, kind).catch((e) => {
       console.error(e);
       goTop();
     });
   }
 
-  /** Host: opens the new room and sends `go` to everyone who accepted. */
-  async function host(accepted: string[], nonce: string) {
-    const roomSk = generateSecretKey();
-    const link: RoomLink = { v: 2, secret: newRoomSecret(), hostFp: hostFingerprint(getPublicKey(roomSk)) };
+  /** Opener: makes the new peer room and sends `go` to everyone who accepted. Its link names our waiter key (a `go` must). */
+  async function open(accepted: string[], nonce: string) {
+    const link: RoomLinkV2 = { v: 2, secret: newRoomSecret(), hostFp: hostFingerprint(me) };
     const fragment = '#' + formatRoomFragment(link);
     for (const p of accepted) send(p, { type: 'go', nonce, fragment });
     const keys = await deriveRoomKeys(link.secret);
-    go(fragment, keys.tag, type, { sk: roomSk });
+    go(fragment, keys.tag);
   }
 
   function onResult(r: { go: string } | { host: string[] } | null, nonce: string) {
     if (!r) return;
     if ('host' in r) {
       for (const p of core.missed) skip.set(p, waiters.get(p)?.createdAt ?? 0);
-      void host(r.host, nonce);
+      void open(r.host, nonce);
     } else {
       const fragment = r.go;
       const link = parseRoomFragment(fragment);
-      if (link && link.v === 2) void deriveRoomKeys(link.secret).then((k) => go(fragment, k.tag, type, null));
+      if (link && link.v === 2) void deriveRoomKeys(link.secret).then((k) => go(fragment, k.tag));
     }
   }
 
@@ -1438,17 +1617,10 @@ function showRandom() {
     if (r) return onResult(r, nonce);
     renderCount();
     if (core.state !== 'waiting' || !presence.started || nowMs - presenceSince < RANDOM_SETTLE_MS) return;
-    const others: string[] = [];
-    for (const w of waiters.values()) {
-      if (w.pubkey === me || !w.waiting || w.type !== type || w.expiresAt <= now) continue;
-      const missedAt = skip.get(w.pubkey);
-      if (missedAt !== undefined && w.createdAt <= missedAt) continue;
-      others.push(w.pubkey);
-    }
-    const plan = planFor(me, others, openRooms(now), ROOM_CAP[type], bucketOf(nowMs));
+    const others = sameKindWaiters(me, kind, waiters.values(), now, skip);
+    const plan = planFor(me, others, openRoomsFor(kind, randomRooms.values(), waiters.values(), exclude, now), ROOM_CAP[kind], bucketOf(nowMs));
     (window as any).__randomPlan = plan; // for the E2E test
-    // A random room has our type; a public room is a voice broadcast.
-    if (plan.kind === 'join') go(plan.fragment, plan.roomTag, [...randomRooms.values()].some((x) => x.roomTag === plan.roomTag) ? type : null, null);
+    if (plan.kind === 'join') go(plan.fragment, plan.roomTag);
     else if (plan.kind === 'host') core.invite(plan.invite, nowMs);
   }
 
@@ -1457,8 +1629,7 @@ function showRandom() {
     const now = Math.floor(Date.now() / 1000);
     if (ev.kind === WAITER_KIND) {
       const w = parseWaiter(ev, now);
-      const cur = w && waiters.get(w.pubkey);
-      if (w && !(cur && (cur.createdAt > w.createdAt || (cur.createdAt === w.createdAt && cur.id <= w.id)))) {
+      if (w && isNewer(waiters.get(w.pubkey), w)) {
         waiters.set(w.pubkey, w);
         renderCount();
       }
@@ -1466,35 +1637,27 @@ function showRandom() {
       const r = parseRandomRoom(ev, now);
       if (!r) return;
       const key = `${r.pubkey}:${r.roomTag}`;
-      const keep = () => {
-        const cur = randomRooms.get(key);
-        if (!(cur && (cur.createdAt > r.createdAt || (cur.createdAt === r.createdAt && cur.id <= r.id)))) randomRooms.set(key, r);
-      };
-      // An open listing must point at the room its d tag names.
+      const keep = () => isNewer(randomRooms.get(key), r) && randomRooms.set(key, r);
+      // An open listing must point at the room its d tag names (the signer knows the room).
       if (!r.link) keep();
       else void deriveRoomKeys(r.link.secret).then((k) => k.tag === r.roomTag && keep());
     } else if (ev.kind === MATCH_KIND) {
       const m = openMatchEvent(ev, sk, me, now);
       if (!m) return;
-      // Invites only from someone we see waiting for the same type.
+      // Invites only from someone we see waiting for the same kind.
       if (m.msg.type === 'invite') {
         const w = waiters.get(m.from);
-        if (!w || !w.waiting || w.type !== type) return;
+        if (!w || !w.waiting || w.type !== kind) return;
       }
       const nonce = core.currentNonce;
       onResult(core.receive(m.from, m.msg, Date.now()), nonce);
-    } else {
-      const room = parseListing(ev, now);
-      if (!room) return;
-      if (room.status === 'ended') liveRooms.apply(room);
-      else void listingMatchesRoom(room).then((ok) => ok && liveRooms.apply(room as LiveRoom));
     }
   }
 
   let relaysOpen = 0;
   const pool = new RelayPool(
     loadRelays(),
-    matchFilters(me, liveFilter()),
+    matchFilters(me),
     onEvent,
     (list) => {
       const open = list.filter((r) => r.status === 'open').length;
@@ -1523,11 +1686,12 @@ function showRandom() {
     presence.end(room);
     pool.close();
     cancel.disabled = true;
+    delete app.dataset.kind;
     if (stopRandom === stopThis) stopRandom = null;
   }
   const stopThis = () => leave();
   stopRandom = stopThis;
-  (window as any).__random = { pubkey: me, state: () => core.state, waiters: () => [...waiters.values()] }; // for the E2E test
+  (window as any).__random = { pubkey: me, kind, state: () => core.state, waiters: () => [...waiters.values()] }; // for the E2E test
   renderCount();
 
   const eyebrowDot = el('span', { className: 'live-pulse' });
@@ -1541,7 +1705,7 @@ function showRandom() {
       count,
       el('p', { className: 'hero-sub', textContent: t.randomSub }),
     ),
-    el('div', { className: 'form-body random-body' }, el('div', { className: 'form-card' }, picker.root, note), cancel),
+    el('div', { className: 'form-body random-body' }, kindCard, cancel),
     domainFooter(),
   );
   app.append(bar, col, settings.root);
@@ -1848,8 +2012,8 @@ async function startCall(
   login: StoredLogin | null,
   preview: RoomPreview | null = null,
   hostStart: HostStart = { tips: null, camera: false, listed: false },
-  /** from the waiting room (ランダム): the room's type; null = a normal room */
-  random: RandomType | null = null,
+  /** came from 配信中の部屋にランダムに入る: leaving offers もう一度 */
+  fromRandomLive = false,
 ) {
   // The join screen's look at the room ends here; what it learned goes to the room.
   stopPeek();
@@ -1883,7 +2047,6 @@ async function startCall(
       roomName = saved.roomName ?? '';
       listed = link.v === 2 && saved.listed === true;
       startedAt = saved.startedAt ?? startedAt;
-      random = saved.random ?? random;
     } else {
       // Everyone but the host joins as a listener (v1 links too).
       secretKey = generateSecretKey();
@@ -1894,12 +2057,11 @@ async function startCall(
       roomName = preview?.roomName ?? (link.v === 1 ? (link.name ?? '') : '');
     }
   }
-  // The host starts muted on a silent placeholder track; the mic is asked for at the first unmute. A text-only room has no audio at all.
-  const textOnly = random === 'text';
-  const localStream = role === 'host' && !textOnly ? silentStream(audioCtx) : null;
+  // The host starts muted on a silent placeholder track; the mic is asked for at the first unmute.
+  const localStream = role === 'host' ? silentStream(audioCtx) : null;
   if (role === 'host') {
     history.replaceState(null, '', '#' + formatRoomFragment(link));
-    saveHostSession(link, secretKey, mode, roomName, listed, startedAt, random ?? undefined);
+    saveHostSession(link, secretKey, mode, roomName, listed, startedAt);
   }
 
   const keys = await deriveRoomKeys(link.secret);
@@ -1917,7 +2079,7 @@ async function startCall(
     login,
     hostStart: role === 'host' ? hostStart : null,
     listing: role === 'host' && listed ? { startedAt } : null,
-    random,
+    fromRandomLive,
   });
 }
 
@@ -1953,8 +2115,8 @@ interface CallSetup {
   hostStart: HostStart | null;
   /** host of a public room: listed on the live list while live */
   listing: { startedAt: number } | null;
-  /** came from the waiting room (ランダム): the room's type ('text' = no audio); the host lists it as a random room */
-  random: RandomType | null;
+  /** came from 配信中の部屋にランダムに入る: leaving offers もう一度 */
+  fromRandomLive: boolean;
 }
 
 /** The start step's 詳細設定 that act once the room is up (the host only). */
@@ -2103,6 +2265,382 @@ function fitVisualViewport() {
   fit();
 }
 
+/**
+ * A peer room (from a waiting room): everyone is equal. Voice rooms are a full
+ * WebRTC mesh (everyone may talk), text rooms are chat only. There is no
+ * host, stage, raised hand, host control or tip. The hidden coordinator (the
+ * lowest call pubkey among the members, `peerCoordinator`) lists group rooms
+ * for the waiting room with the member count; when it leaves, the next lowest
+ * takes over, so the room lasts until the last person leaves.
+ */
+async function startPeerRoom(link: RoomLinkV2, kind: RandomType) {
+  stopPeek();
+  // Audio playback starts from the waiting room's tap where it can; else "Tap to listen".
+  const audioCtx = new AudioContext();
+  void audioCtx.resume();
+  const keys = await deriveRoomKeys(link.secret);
+  showPeerRoom(link, kind, keys, audioCtx);
+}
+
+interface PeerTile {
+  root: HTMLElement;
+  avatar: HTMLElement;
+  nameEl: HTMLElement;
+  stateEl: HTMLElement;
+  micBadge: HTMLElement;
+  audio: HTMLAudioElement | null;
+  meter: SpeakingMeter | null;
+  stream: MediaStream | null;
+}
+
+/** A member: the round avatar (speaking ring, mic-off badge), the name, and (voice) the connection state. */
+function makePeerTile(isLocal: boolean): PeerTile {
+  const avatar = el('div', { className: 'avatar' });
+  const micBadge = el('span', { className: 'mic-badge', hidden: true }, icon('mic_off'));
+  const nameEl = el('div', { className: 'name' });
+  const stateEl = el('span', { className: 'state' });
+  const root = el('div', { className: 'peer-tile' }, el('div', { className: 'avatar-wrap' }, avatar, micBadge), el('div', { className: 'label' }, nameEl, stateEl));
+  let audio: HTMLAudioElement | null = null;
+  if (!isLocal) {
+    audio = el('audio', { autoplay: true });
+    audio.setAttribute('playsinline', '');
+    root.append(audio);
+  }
+  return { root, avatar, nameEl, stateEl, micBadge, audio, meter: null, stream: null };
+}
+
+function setPeerTileName(p: PeerTile, name: string, profile?: Profile) {
+  p.nameEl.textContent = name;
+  p.nameEl.title = name;
+  const iconUrl = profile?.verified ? profile.iconUrl : undefined;
+  const current = p.avatar.querySelector('img')?.getAttribute('src') ?? undefined;
+  if (iconUrl && iconUrl !== current) p.avatar.replaceChildren(avatarImg(iconUrl));
+  else if (!iconUrl) p.avatar.textContent = (Array.from(name)[0] ?? '?').toUpperCase();
+}
+
+/** After leaving a random room: again (`again` route, not the room just left) or トップへ. */
+function randomLeftBody(route: string, exclude: string, title: string, againLabel = t.randomAgain): HTMLElement {
+  const again = el('button', { className: 'start-pill', id: 'random-again', type: 'button' }, icon('shuffle'), el('span', { textContent: againLabel }));
+  again.onclick = () => openRandom(route, exclude);
+  const top = el('button', { className: 'secondary-join', id: 'random-top', type: 'button' }, el('span', { textContent: t.randomToTop }));
+  top.onclick = goTop;
+  return el('section', { className: 'leave-body' }, el('h1', { className: 'hero-title', textContent: title }), el('div', { className: 'cta-stack' }, again, top));
+}
+
+function showPeerRoom(link: RoomLinkV2, kind: RandomType, keys: RoomKeys, audioCtx: AudioContext) {
+  app.replaceChildren();
+  app.className = 'room-view peer-room';
+  app.dataset.kind = kind;
+  const voice = hasVoice(kind);
+  const oneOnOne = ROOM_CAP[kind] === 2;
+  setInRoom(true);
+  updateSnackbar.hide();
+  const wakeLock = new ScreenWakeLock();
+  wakeLock.acquire();
+  const name = localStorage.getItem(NAME_KEY)?.trim() || t.defaultGuestName;
+  const roomFragment = '#' + formatRoomFragment(link);
+  roomLaunchHandler = (fragment) => {
+    if (fragment === roomFragment) return;
+    launchSnackbar.show(t.otherRoomLink, t.otherRoomJoin, async () => {
+      launchSnackbar.hide();
+      if (await confirmDialog(t.leaveHomeTitle, t.leaveHomeBody, t.leave)) {
+        exitRoom();
+        openRoomFragment(fragment);
+      }
+    });
+  };
+
+  const heading = el('h1', { id: 'room-title', textContent: randomKindTitle(kind) });
+  document.title = `${randomKindTitle(kind)} · ${t.title}`;
+  const countLine = el('span', { className: 'pill-room-sub', id: 'peer-count' });
+  const toast = el('div', { className: 'snackbar', id: 'toast', role: 'status', hidden: true });
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  function showToast(text: string, error = false) {
+    toast.textContent = text;
+    toast.classList.toggle('error', error);
+    toast.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast.hidden = true), 3000);
+  }
+
+  // Members: tiles (voice) or a strip (text); 1on1 shows the two big.
+  const members = el('div', { className: voice ? 'peer-grid' : 'peer-strip', id: 'peer-members' });
+  if (oneOnOne) members.dataset.one = 'true';
+  const alone = el('p', { className: 'body-medium peer-alone', id: 'peer-alone', textContent: t.randomAlone, hidden: true });
+  alone.setAttribute('role', 'status');
+  const tapListen = el('button', { className: 'btn filled', id: 'tap-listen', type: 'button', textContent: t.tapListen, hidden: true });
+
+  // Chat (the same ids as a broadcast room: #chat-log, #chat-input, #chat-send).
+  const chatLog = el('ol', { className: 'chat-log', id: 'chat-log' });
+  chatLog.dataset.empty = voice ? t.chatNote : t.randomTextChatNote;
+  chatLog.setAttribute('aria-live', 'polite');
+  const chatInput = el('input', { id: 'chat-input', placeholder: t.chatPlaceholder, maxLength: MAX_CHAT_LENGTH, autocomplete: 'off' });
+  chatInput.setAttribute('aria-label', t.chatPlaceholder);
+  const chatSend = iconButton('send', t.send, { id: 'chat-send', className: 'filled' });
+  chatSend.type = 'submit';
+  const chatHint = el('p', { className: 'body-small muted', id: 'chat-hint', hidden: true });
+  const chatForm = el('form', { className: 'chat-form' }, chatInput, chatSend);
+  const chatSection = el('section', { className: 'chat', id: 'chat' }, el('div', { className: 'chat-log-wrap' }, chatLog), chatHint, chatForm);
+  chatSection.setAttribute('aria-label', t.chat);
+  const scrollChat = () => requestAnimationFrame(() => (chatLog.scrollTop = chatLog.scrollHeight));
+  function appendChatLine(li: HTMLLIElement) {
+    chatLog.append(li);
+    while (chatLog.children.length > 200) chatLog.firstElementChild!.remove();
+    scrollChat();
+  }
+  function addChat(m: ChatMessage) {
+    const who = el('span', { className: 'chat-name', textContent: m.mine ? `${m.name} (${t.you})` : m.name });
+    const li = el('li', {}, who, el('span', { className: 'chat-text', textContent: m.text }));
+    li.dataset.from = m.from;
+    if (m.mine) li.className = 'mine';
+    appendChatLine(li);
+  }
+  const addSystemLine = (text: string) => appendChatLine(el('li', { className: 'system', textContent: text }));
+
+  // Controls: mic (voice), 次の人へ, 退出. No hand, no camera, no tips.
+  const mute = iconButton('mic_off', t.micOn, { id: 'mute', className: 'fab muted', hidden: !voice });
+  const next = el('button', { className: 'btn tonal peer-next', id: 'peer-next', type: 'button' }, icon('shuffle'), el('span', { textContent: t.randomNext }));
+  const leave = iconButton('call_end', t.leave, { id: 'leave', className: 'danger' });
+
+  app.append(
+    el(
+      'header',
+      { className: 'room-bar' },
+      el(
+        'div',
+        { className: 'host-pill' },
+        logoButton(t.home, async () => {
+          if (await confirmDialog(t.leaveHomeTitle, t.leaveHomeBody, t.leave)) {
+            exitRoom();
+            goTop();
+          }
+        }),
+        el('div', { className: 'host-meta' }, heading, countLine),
+      ),
+    ),
+    el('section', { className: 'stage peer-stage', id: 'stage' }, el('div', { className: 'stage-top' }, tapListen, alone), members),
+    chatSection,
+    el('nav', { className: 'controls', id: 'controls' }, mute, next, leave),
+    toast,
+  );
+  fitVisualViewport();
+
+  // Voice: we start muted on a silent track (already on every mesh link); the mic is asked for at the first unmute.
+  let localStream: MediaStream | null = voice ? silentStream(audioCtx) : null;
+  let micReady = false;
+  let muted = true;
+  const local = makePeerTile(true);
+  local.root.id = 'local-tile';
+  local.root.dataset.local = 'true';
+  setPeerTileName(local, `${name} (${t.you})`);
+  members.append(local.root);
+  const remote = new Map<string, PeerTile>();
+  const names = new Map<string, string>();
+  /** those already here when we arrive are not announced as joining */
+  const enteredAt = Date.now();
+  sessionStorage.setItem(PEER_ROOM_KEY_PREFIX + roomFragment, kind);
+
+  // Listing (group rooms): published by us while we are the coordinator.
+  let announcer: RandomRoomAnnouncer | null = null;
+  let relaysOpen = 0;
+  let leftRoom = false;
+  /** We decide about the listing only after the members' hellos had time to arrive (else every newcomer would think it is alone, hence the coordinator). */
+  const PEER_SETTLE_MS = 3_000;
+  function coordinate(memberKeys: string[]) {
+    if (leftRoom || !isListedType(kind) || Date.now() - enteredAt < PEER_SETTLE_MS) return;
+    const coordinator = peerCoordinator(memberKeys);
+    app.dataset.coordinator = String(coordinator === call.pubkey);
+    if (coordinator === call.pubkey) {
+      announcer ??= new RandomRoomAnnouncer({ roomTag: keys.tag, type: kind, count: memberKeys.length, url: location.origin + '/' + roomFragment }, secretKey, (ev) => void call.publishEvent(ev));
+      announcer.setCount(memberKeys.length);
+      if (relaysOpen > 0 && !announcer.started) announcer.start();
+    } else if (announcer) {
+      // Someone lower is here now: they list the room; our version goes.
+      announcer.end();
+      announcer = null;
+    }
+  }
+
+  function render(peers: PeerView[]) {
+    if (leftRoom) return;
+    const seen = new Set<string>();
+    for (const p of peers) {
+      if (p.placeholder) continue;
+      seen.add(p.pubkey);
+      let tile = remote.get(p.pubkey);
+      if (!tile) {
+        tile = makePeerTile(false);
+        tile.root.dataset.pubkey = p.pubkey;
+        remote.set(p.pubkey, tile);
+        members.append(tile.root);
+      }
+      const shown = p.profile.name;
+      if (!names.has(p.pubkey) && Date.now() - enteredAt > 5_000) addSystemLine(t.joined(shown));
+      names.set(p.pubkey, shown);
+      setPeerTileName(tile, shown, p.profile);
+      tile.micBadge.hidden = !voice || p.muted !== true;
+      tile.root.dataset.muted = String(voice && p.muted === true);
+      tile.root.dataset.state = voice ? p.state : 'connected';
+      tile.stateEl.textContent = !voice || p.state === 'connected' ? '' : p.state === 'failed' ? t.noPath(shown) : t.connecting;
+      const stream = voice && p.link === 'mesh' ? p.stream : null;
+      if (stream !== tile.stream) {
+        tile.stream = stream;
+        tile.meter?.stop();
+        tile.meter = stream ? new SpeakingMeter(audioCtx, stream) : null;
+        if (tile.audio) {
+          tile.audio.srcObject = stream;
+          if (stream) tile.audio.play().catch(() => (tapListen.hidden = false));
+        }
+      }
+      if (tile.meter && stream) tile.meter.refresh();
+    }
+    for (const [pk, tile] of remote) {
+      if (seen.has(pk)) continue;
+      tile.meter?.stop();
+      tile.root.remove();
+      remote.delete(pk);
+      addSystemLine(t.peerLeft(names.get(pk) ?? t.defaultGuestName));
+      names.delete(pk);
+    }
+    const n = 1 + remote.size;
+    members.dataset.count = String(n);
+    countLine.textContent = t.randomPeopleCount(n);
+    countLine.dataset.count = String(n);
+    alone.hidden = remote.size > 0;
+    next.classList.toggle('filled', remote.size === 0);
+    next.classList.toggle('tonal', remote.size > 0);
+    coordinate([call.pubkey, ...seen]);
+  }
+
+  const secretKey = generateSecretKey();
+  const call = new Call(
+    {
+      keys,
+      link,
+      secretKey,
+      profile: { name },
+      role: 'listener',
+      mode: 'named-everyone',
+      roomName: '',
+      relays: loadRelays(),
+      localStream,
+      audioCtx,
+      iceServers: loadIceServers(),
+      connectTimeouts: parseConnectTimeouts(localStorage.getItem(TIMEOUTS_KEY)),
+      media: voice,
+      peer: true,
+    },
+    {
+      onPeersChanged: render,
+      onRelayStatus: (list) => {
+        const open = list.filter((r) => r.status === 'open').length;
+        if (open > relaysOpen && announcer) {
+          if (announcer.started) announcer.resend();
+          else announcer.start();
+        }
+        relaysOpen = open;
+      },
+      onChat: addChat,
+    },
+  );
+  (window as any).__nostrCall = call; // for the E2E test and debugging
+
+  function renderMute() {
+    setIcon(mute, muted ? 'mic_off' : 'mic');
+    setLabel(mute, muted ? t.micOn : t.micOff);
+    mute.classList.toggle('muted', muted);
+    mute.dataset.muted = String(muted);
+    local.micBadge.hidden = !voice || !muted;
+    local.root.dataset.muted = String(voice && muted);
+  }
+  renderMute();
+  mute.onclick = async () => {
+    if (muted && !micReady) {
+      mute.disabled = true;
+      try {
+        void audioCtx.resume();
+        const mic = (await getMic()).getAudioTracks()[0];
+        call.setMicTrack(mic);
+        local.meter?.stop();
+        local.meter = localStream ? new SpeakingMeter(audioCtx, localStream) : null;
+        micReady = true;
+      } catch {
+        showToast(t.micError, true);
+        return;
+      } finally {
+        mute.disabled = false;
+      }
+    }
+    muted = !muted;
+    call.setMuted(muted);
+    renderMute();
+  };
+  tapListen.onclick = () => {
+    void audioCtx.resume();
+    for (const tile of remote.values()) tile.audio?.play().catch(() => {});
+    tapListen.hidden = true;
+  };
+  chatForm.onsubmit = (e) => {
+    e.preventDefault();
+    if (!chatInput.value.trim()) return;
+    if (call.sendChat(chatInput.value)) {
+      chatInput.value = '';
+      chatHint.hidden = true;
+    } else {
+      chatHint.textContent = t.chatTooFast;
+      chatHint.hidden = false;
+    }
+  };
+
+  const speakingLoop = setInterval(() => {
+    local.root.classList.toggle('speaking', !!local.meter?.isSpeaking() && !muted);
+    for (const tile of remote.values()) tile.root.classList.toggle('speaking', !!tile.meter?.isSpeaking());
+  }, 100);
+
+  function doLeave() {
+    if (leftRoom) return;
+    leftRoom = true;
+    announcer?.end();
+    announcer = null;
+    wakeLock.release();
+    call.leave();
+    clearInterval(speakingLoop);
+    if (toastTimer) clearTimeout(toastTimer);
+    local.meter?.stop();
+    for (const tile of remote.values()) tile.meter?.stop();
+    for (const tr of localStream?.getTracks() ?? []) tr.stop();
+    localStream = null;
+    void audioCtx.close();
+  }
+  function exitRoom() {
+    doLeave();
+    removeEventListener('pagehide', doLeave);
+    sessionStorage.removeItem(PEER_ROOM_KEY_PREFIX + roomFragment);
+    history.replaceState(null, '', location.pathname + location.search);
+    document.title = t.title;
+    delete app.dataset.kind;
+    delete app.dataset.coordinator;
+    roomLaunchHandler = null;
+    launchSnackbar.hide();
+    setInRoom(false);
+  }
+  next.onclick = () => {
+    exitRoom();
+    openRandom(randomKindRoute(kind), keys.tag);
+  };
+  leave.onclick = () => {
+    exitRoom();
+    app.className = 'page-view left-view';
+    const settings = settingsSheet();
+    const { bar, col } = pageShell(settings);
+    col.append(randomLeftBody(randomKindRoute(kind), keys.tag, t.randomLeft, t.randomNext), domainFooter());
+    app.replaceChildren(bar, col, settings.root);
+  };
+  addEventListener('pagehide', doLeave);
+  render([]);
+  setTimeout(() => render(call.peerViews()), PEER_SETTLE_MS + 50);
+}
+
 function showCall(s: CallSetup) {
   app.replaceChildren();
   app.className = 'room-view';
@@ -2192,12 +2730,6 @@ function showCall(s: CallSetup) {
 
   // Public room (host): listed while live; 非公開にする takes it off the list (ended + deletion) and keeps the room going.
   let announcer: LiveAnnouncer | null = null;
-  // Random room (host): listed for the waiting room with its member count while open.
-  let randomAnnouncer: RandomRoomAnnouncer | null = null;
-  /** 音声なし: a random room without audio (chat only; no mic, no WebRTC) */
-  const textOnly = s.random === 'text';
-  /** random voice room (host): everyone may speak; listeners are approved once when they arrive */
-  const autoApproved = new Set<string>();
   const visibilityLine = el('p', { className: 'body-small', id: 'room-visibility', hidden: !isHost });
   const makePrivate = el('button', { className: 'btn tonal', id: 'make-private', type: 'button', hidden: true }, icon('lock'), t.makePrivate);
   const renderVisibility = () => {
@@ -2243,7 +2775,7 @@ function showCall(s: CallSetup) {
   // Raised hands (host only): a hand icon with a count, opening a sheet.
   const handsList = el('ul', { className: 'hands', id: 'hands' });
   const handsSheet = makeSheet('hands-sheet', t.hands, handsList);
-  const handsButton = iconButton('back_hand', t.hands, { id: 'hands-button', hidden: !isHost || s.random === 'text' });
+  const handsButton = iconButton('back_hand', t.hands, { id: 'hands-button', hidden: !isHost });
   handsButton.onclick = () => handsSheet.open();
 
   // Chat: inline under the stage, always visible; the log scrolls by itself (the page never does).
@@ -2421,7 +2953,6 @@ function showCall(s: CallSetup) {
       el(
         'div',
         { className: 'stage-top' },
-        ...(textOnly ? [el('span', { className: 'chip static', id: 'text-room-note' }, icon('chat'), el('span', { textContent: t.randomTextRoom }))] : []),
         status,
         stageStatus,
         stageRetry,
@@ -2549,7 +3080,6 @@ function showCall(s: CallSetup) {
       audioCtx: s.audioCtx,
       iceServers: loadIceServers(),
       connectTimeouts: timeouts,
-      media: !textOnly,
     },
     {
       onPeersChanged: render,
@@ -2559,10 +3089,6 @@ function showCall(s: CallSetup) {
         if (open > relaysOpen && announcer) {
           if (announcer.live) announcer.resend();
           else announcer.start();
-        }
-        if (open > relaysOpen && randomAnnouncer) {
-          if (randomAnnouncer.started) randomAnnouncer.resend();
-          else randomAnnouncer.start();
         }
         relaysOpen = open;
         relayLine.textContent = t.relayStatus(list.filter((r) => r.status === 'open').length, list.length);
@@ -2594,14 +3120,6 @@ function showCall(s: CallSetup) {
       (ev) => void call.publishEvent(ev),
     );
     if (relaysOpen > 0) announcer.start();
-  }
-  if (isHost && s.random && s.link.v === 2) {
-    randomAnnouncer = new RandomRoomAnnouncer(
-      { roomTag: s.keys.tag, type: s.random, count: 1, url: location.origin + '/#' + formatRoomFragment(s.link) },
-      s.secretKey,
-      (ev) => void call.publishEvent(ev),
-    );
-    if (relaysOpen > 0) randomAnnouncer.start();
   }
   renderVisibility();
   if (hostBackground.image) call.setBackground(hostBackground.image);
@@ -2733,11 +3251,6 @@ function showCall(s: CallSetup) {
     setTileName(local, mine.name, speaking ? [t.you, roleLabel(self.role)] : [t.you], mine);
     if (!isHost) setListenerCount(self.listenerCount);
     if (!isHost && self.handRaised) setStatus(t.handRaised);
-    if (textOnly) {
-      // 音声なし: chat only; nothing asks for the mic.
-      hand.hidden = startSpeak.hidden = tileStart.hidden = mute.hidden = camera.hidden = true;
-      videoTools.hidden = true;
-    }
     render(call.peerViews());
   }
   let approvedShown = false;
@@ -2777,10 +3290,6 @@ function showCall(s: CallSetup) {
       if (p.stage === 'invited') {
         tile.root.dataset.state = p.inviteStale ? 'stale' : 'invited';
         tile.stateEl.textContent = p.inviteStale ? t.notStartedYet : isHost ? t.invitedHost : t.invitedOthers;
-      } else if (textOnly) {
-        // No links in a text room: being here is all there is.
-        tile.root.dataset.state = 'connected';
-        tile.stateEl.textContent = '';
       } else if (!linked) {
         tile.root.dataset.state = p.stage === 'connecting' ? 'connecting' : 'connected';
         tile.stateEl.textContent = p.stage === 'connecting' ? t.connecting : '';
@@ -2824,16 +3333,6 @@ function showCall(s: CallSetup) {
       if (feedStream) feedAudio.play().catch(() => (tapListen.hidden = false));
     }
     if (isHost) setListenerCount(peers.filter((p) => p.role === 'listener' && !p.placeholder).length);
-    if (isHost && randomAnnouncer) {
-      randomAnnouncer.setCount(1 + peers.filter((p) => !p.placeholder).length);
-      if (s.random === 'voice') {
-        for (const p of peers) {
-          if (p.role !== 'listener' || p.placeholder || p.stage !== null || autoApproved.has(p.pubkey)) continue;
-          autoApproved.add(p.pubkey);
-          call.approve(p.pubkey);
-        }
-      }
-    }
     renderAudience();
     const hostHere = isHost || peers.some((p) => p.role === 'host');
     if (!isHost && !call.selfView().handRaised) setStatus(hostHere ? '' : t.hostAway);
@@ -3292,7 +3791,7 @@ function showCall(s: CallSetup) {
     setIcon(mute, muted ? 'mic_off' : 'mic');
     setLabel(mute, muted ? t.micOn : t.micOff);
     mute.classList.toggle('muted', muted);
-    local.micBadge.hidden = !muted || textOnly;
+    local.micBadge.hidden = !muted;
   }
   renderMute();
   mute.onclick = async () => {
@@ -3460,8 +3959,6 @@ function showCall(s: CallSetup) {
     // Ending the broadcast takes it off the live list at once (a closed tab just lets the listing expire).
     announcer?.end();
     announcer = null;
-    randomAnnouncer?.end();
-    randomAnnouncer = null;
     for (const sheet of [...openSheets]) sheet.close();
     doLeave();
     removeEventListener('pagehide', doLeave);
@@ -3483,14 +3980,9 @@ function showCall(s: CallSetup) {
     app.className = 'page-view left-view';
     const settings = settingsSheet();
     const { bar, col } = pageShell(settings);
-    if (s.random) {
-      // From the waiting room: もう一度 (back to waiting, not this room again) or トップへ.
-      const again = el('button', { className: 'start-pill', id: 'random-again', type: 'button' }, icon('shuffle'), el('span', { textContent: t.randomAgain }));
-      const roomTag = s.keys.tag;
-      again.onclick = () => openRandom(roomTag);
-      const top = el('button', { className: 'secondary-join', id: 'random-top', type: 'button' }, el('span', { textContent: t.randomToTop }));
-      top.onclick = goTop;
-      col.append(el('section', { className: 'leave-body' }, el('h1', { className: 'hero-title', textContent: t.randomLeft }), el('div', { className: 'cta-stack' }, again, top)), domainFooter());
+    if (s.fromRandomLive) {
+      // From 配信中の部屋にランダムに入る: もう一度 (another live room, not this one) or トップへ.
+      col.append(randomLeftBody(RANDOM_LIVE_ROUTE, s.keys.tag, t.leftCall));
     } else {
       const back = el('button', { className: 'start-pill', id: 'back-home', type: 'button' }, el('span', { textContent: t.backHome }), icon('arrow_forward'));
       back.onclick = () => showTop();
@@ -3523,9 +4015,20 @@ function route() {
   const hash = location.hash;
   if (!hash || hash === '#') return showTop();
   if (hash === LIVE_ROUTE) return showLive();
-  if (hash === RANDOM_ROUTE) return showRandom();
+  if (hash === RANDOM_ROUTE) return showRandomChooser();
+  if (hash === RANDOM_LIVE_ROUTE) return showRandomLive();
+  const kind = hash.startsWith(RANDOM_ROUTE + '/') ? hash.slice(RANDOM_ROUTE.length + 1) : null;
+  if (isRandomType(kind)) return showRandomWait(kind);
   const link = parseRoomFragment(hash);
   if (!link) return showTop(t.badLink);
+  const peerKind = link.v === 2 ? sessionStorage.getItem(PEER_ROOM_KEY_PREFIX + '#' + formatRoomFragment(link)) : null;
+  if (link.v === 2 && isRandomType(peerKind)) {
+    void startPeerRoom(link, peerKind).catch((e) => {
+      console.error(e);
+      goTop();
+    });
+    return;
+  }
   showJoin(link);
 }
 
